@@ -134,58 +134,86 @@ def align_upper_to_fullbody(
 def chroma_key_and_despill(rgb_img: Image.Image) -> Image.Image:
     """
     Converts #00FF00 chroma-green background to crisp anti-aliased RGBA via:
-    1. Strictly monotonic clamped matting + green despill.
-    2. 2x supersampled Gaussian contour smoothing + smoothstep LUT + Lanczos downsample.
-    3. 2-pass edge RGB color-bleed padding so WebGL filtering never fringes green/black.
+    1. Outline-preserving alpha matte (keeps dark anime lineart at high alpha) + 2x supersampled smoothing.
+    2. Chroma-aware foreground un-spill & warm-skin luminance recovery inside a 7px silhouette halo.
+    3. Non-destructive outer RGB bleed padding (writes RGB only where a < 28 so outlines stay untouched).
     """
     w, h = rgb_img.size
-    despill = rgb_img.copy()
-    d_px = despill.load()
+    src_px = rgb_img.load()
 
+    # Stage 1: Outline-preserving alpha matte & silhouette halo mask
     alpha_raw = Image.new("L", (w, h), 0)
     a_px = alpha_raw.load()
+    bg_seed = Image.new("L", (w, h), 0)
+    b_px = bg_seed.load()
 
-    # Stage 1: Monotonic matte & green despill
     for y in range(h):
         for x in range(w):
-            r, g, b = d_px[x, y]
-            max_rb = max(r, b)
-            dg = g - max_rb
-            a = int(round((1.0 - smoothstep(12.0, 64.0, dg)) * 255))
+            r, g, b = src_px[x, y]
+            g_ref = 0.50 * r + 0.50 * b
+            spill = g - g_ref
+            if g > 170 and (g - max(r, b)) > 88:
+                a = 0
+            else:
+                a = int(round((1.0 - smoothstep(42.0, 134.0, spill)) * 255))
             a_px[x, y] = a
-            if dg > 0:
-                ng = min(g, max_rb)
-                if dg > 20:
-                    residue = clamp((dg - 20.0) / 80.0, 0.0, 0.35)
-                    ng = int(round(ng * (1.0 - residue)))
-                d_px[x, y] = (r, ng, b)
-            elif g > r * 0.88 and (g - b) > 34 and r > 120:
-                # Suppress faint green/yellow edge contamination on light skin fingertips
-                ng = min(g, int(b + 30))
-                d_px[x, y] = (r, ng, b)
+            if a < 245:
+                b_px[x, y] = 255
 
-    # Stage 2: 2x supersampled smooth-contour anti-aliasing
+    edge_zone = bg_seed.filter(ImageFilter.MaxFilter(size=15))
+    ez_px = edge_zone.load()
+
+    # Stage 2: Crisp 2x supersampled alpha smoothing (preserves thin dark outlines)
     alpha_2x = alpha_raw.resize((w * 2, h * 2), Image.Resampling.BICUBIC)
-    alpha_2x = alpha_2x.filter(ImageFilter.GaussianBlur(radius=1.35))
-    lut = [int(round(smoothstep(0.20, 0.80, i / 255.0) * 255)) for i in range(256)]
+    alpha_2x = alpha_2x.filter(ImageFilter.GaussianBlur(radius=0.85))
+    lut = [int(round(smoothstep(0.10, 0.90, i / 255.0) * 255)) for i in range(256)]
     alpha_2x = alpha_2x.point(lut)
     alpha_smooth = alpha_2x.resize((w, h), Image.Resampling.LANCZOS)
-
-    # Stage 3: 2-pass edge RGB color-bleed padding (alpha stays untouched)
-    rgba = despill.convert("RGBA")
-    rgba.putalpha(alpha_smooth)
-    px = rgba.load()
     as_px = alpha_smooth.load()
 
+    # Stage 3: Chroma-aware foreground un-spill & warm-skin recovery
+    rgba = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    px = rgba.load()
+
+    for y in range(h):
+        for x in range(w):
+            r, g, b = src_px[x, y]
+            a = as_px[x, y]
+            if a == 0:
+                px[x, y] = (0, 0, 0, 0)
+                continue
+
+            if ez_px[x, y] > 0 or g > max(r, b):
+                warmth = smoothstep(4.0, 26.0, float(r - b))
+                g_limit = (0.50 - 0.13 * warmth) * r + (0.50 + 0.13 * warmth) * b
+                if g > g_limit:
+                    excess = g - g_limit
+                    ng = g_limit
+                    if a >= 210:
+                        boost = clamp(excess * 0.24 * warmth, 0.0, 18.0)
+                        nr = clamp(r + boost, 0.0, 255.0)
+                        nb = clamp(b + boost * 0.85, 0.0, 255.0)
+                        ng = clamp(ng + boost * 0.35, 0.0, 255.0)
+                    else:
+                        af = max(0.28, a / 255.0)
+                        inv = min(1.8, 1.0 / af)
+                        nr = clamp(r * inv, 0.0, 255.0)
+                        ng = clamp(ng * inv, 0.0, 255.0)
+                        nb = clamp(b * inv, 0.0, 255.0)
+                    r, g, b = int(round(nr)), int(round(ng)), int(round(nb))
+
+            px[x, y] = (r, g, b, a)
+
+    # Stage 4: Non-destructive outer RGB bleed padding (writes RGB only where a < 28)
     valid = bytearray(w * h)
     for y in range(h):
         row = y * w
         for x in range(w):
-            if as_px[x, y] >= 220:
+            if as_px[x, y] >= 75:
                 valid[row + x] = 1
 
     offsets = ((-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1))
-    for _ in range(2):
+    for _ in range(4):
         newly_filled: list[tuple[int, int, int, int, int]] = []
         for y in range(h):
             row = y * w
@@ -205,7 +233,8 @@ def chroma_key_and_despill(rgb_img: Image.Image) -> Image.Image:
                     newly_filled.append((x, y, sr // cnt, sg // cnt, sb // cnt))
         for x, y, fr, fg, fb in newly_filled:
             _, _, _, a = px[x, y]
-            px[x, y] = (fr, fg, fb, a)
+            if a < 28:
+                px[x, y] = (fr, fg, fb, a)
             valid[y * w + x] = 1
 
     return rgba
@@ -783,12 +812,20 @@ def main() -> None:
     idle_apex: tuple[float, float] = (0.506, 0.362)
     for pose_id, filename in POSE_FILES.items():
         raw_pose = Image.open(RAW_DIR / filename).convert("RGB")
+        was_upscaled = raw_pose.size[0] < FB_W
         if raw_pose.size != (FB_W, FB_H):
             raw_pose = raw_pose.resize((FB_W, FB_H), Image.Resampling.LANCZOS)
         if pose_id != "idle":
             raw_pose = align_pose_to_fullbody(fb_master_rgb, raw_pose, pose_id)
 
         pose_rgba = chroma_key_and_despill(raw_pose)
+        if was_upscaled:
+            rgb_sharp = pose_rgba.convert("RGB").filter(
+                ImageFilter.UnsharpMask(radius=1.1, percent=75, threshold=4)
+            )
+            a_orig = pose_rgba.getchannel("A")
+            pose_rgba = rgb_sharp.convert("RGBA")
+            pose_rgba.putalpha(a_orig)
         pose_rgba = Image.alpha_composite(pose_rgba, face_patch_fb)
         padded_pose = pad_top_rgba(pose_rgba)
         if pose_id == "idle":

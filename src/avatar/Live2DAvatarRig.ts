@@ -567,7 +567,7 @@ export class Live2DAvatarRig {
             tex.minFilter = linear ? THREE.LinearFilter : THREE.LinearMipmapLinearFilter;
             tex.magFilter = THREE.LinearFilter;
             tex.generateMipmaps = !linear;
-            tex.anisotropy = linear ? 1 : 4;
+            tex.anisotropy = linear ? 1 : 8;
             this.textures.push(tex);
             resolve(tex);
           },
