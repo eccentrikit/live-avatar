@@ -186,36 +186,82 @@ html[data-stage='transparent'] body {
   cursor: wait;
 }
 
-/* Bottom Pose + Expression Docks */
+/* Pose (Left) + Expression (Right) Side Rails on Desktop */
 .bottom-docks {
-  position: absolute;
-  bottom: 16px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 20;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-  max-width: calc(100vw - 32px);
-  pointer-events: none;
+  display: contents;
 }
 
 .pose-dock,
 .expression-dock {
+  position: absolute;
+  top: calc(50% + 24px);
+  transform: translateY(-50%);
+  z-index: 20;
   pointer-events: auto;
   display: flex;
-  align-items: center;
-  gap: 5px;
-  padding: 6px 9px;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 9px;
+  max-height: calc(100dvh - 96px);
   background: var(--glass-bg);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
   border: 1px solid var(--glass-border);
   border-radius: 14px;
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.42);
-  max-width: 100%;
-  overflow-x: auto;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.pose-dock {
+  left: 16px;
+  width: 198px;
+}
+
+.expression-dock {
+  right: 16px;
+  width: 156px;
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.expression-dock.rail-hidden {
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(12px, -50%);
+}
+
+.pose-dock::-webkit-scrollbar,
+.expression-dock::-webkit-scrollbar {
+  display: none;
+}
+
+.dock-rail-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 2px;
+}
+
+.dock-rail-title {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: var(--text-muted);
+}
+
+.pose-dock-list,
+.expression-dock-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pose-dock-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
 }
 
 .pose-auto-btn,
@@ -224,7 +270,7 @@ html[data-stage='transparent'] body {
   display: flex;
   align-items: center;
   gap: 5px;
-  padding: 6px 9px;
+  padding: 6px 8px;
   border-radius: 9px;
   border: 1px solid transparent;
   background: rgba(255, 255, 255, 0.04);
@@ -234,6 +280,33 @@ html[data-stage='transparent'] body {
   cursor: pointer;
   white-space: nowrap;
   transition: all 0.15s ease;
+}
+
+.pose-auto-btn {
+  padding: 4px 8px;
+  font-size: 10.5px;
+}
+
+.pose-btn,
+.expr-btn {
+  width: 100%;
+  justify-content: flex-start;
+}
+
+.pose-btn-label,
+.expr-btn-label {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  text-align: left;
+  min-width: 0;
+}
+
+.pose-side-tag {
+  font-size: 10px;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.85);
 }
 
 .pose-auto-btn:hover,
@@ -250,6 +323,14 @@ html[data-stage='transparent'] body {
   background: var(--accent-soft);
   border-color: var(--glass-highlight);
   box-shadow: 0 0 14px rgba(255, 36, 66, 0.25);
+}
+
+.pose-dock .dock-divider {
+  width: 100%;
+  height: 1px;
+  background: var(--glass-border);
+  margin: 0;
+  flex-shrink: 0;
 }
 
 .dock-divider {
@@ -312,7 +393,7 @@ html[data-stage='transparent'] body {
   position: absolute;
   top: 76px;
   right: 16px;
-  bottom: 84px;
+  bottom: 16px;
   width: 320px;
   z-index: 20;
   display: flex;
@@ -705,8 +786,9 @@ select.studio-select {
 .pose-action-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
-  padding: 6px 10px;
+  padding: 6px 8px;
   border-radius: 9px;
   border: 1px solid var(--glass-highlight);
   background: var(--accent-soft);
@@ -725,6 +807,84 @@ select.studio-select {
 
 .pose-action-btn:active {
   transform: scale(0.96);
+}
+
+@media (max-width: 860px) {
+  .bottom-docks {
+    position: absolute;
+    bottom: 12px;
+    left: 12px;
+    right: 12px;
+    z-index: 20;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    pointer-events: none;
+  }
+
+  .pose-dock,
+  .expression-dock {
+    position: static;
+    transform: none;
+    width: auto;
+    max-width: 100%;
+    max-height: none;
+    flex-direction: row;
+    flex-wrap: wrap;
+    justify-content: center;
+    align-items: center;
+    gap: 5px;
+    padding: 6px 9px;
+    overflow: visible;
+  }
+
+  .expression-dock.rail-hidden {
+    opacity: 1;
+    pointer-events: auto;
+    transform: none;
+  }
+
+  .dock-rail-header,
+  .pose-dock-list,
+  .pose-dock-actions,
+  .expression-dock-list {
+    display: contents;
+  }
+
+  .dock-rail-title {
+    display: none;
+  }
+
+  .pose-btn,
+  .expr-btn {
+    width: auto;
+    padding: 6px 9px;
+  }
+
+  .pose-auto-btn {
+    padding: 6px 9px;
+    font-size: 11.5px;
+  }
+
+  .pose-action-btn {
+    padding: 6px 10px;
+  }
+
+  .pose-btn-label,
+  .expr-btn-label {
+    flex: initial;
+  }
+
+  .pose-dock .dock-divider {
+    width: 1px;
+    height: 18px;
+    margin: 0 2px;
+  }
+
+  .studio-drawer {
+    bottom: 120px;
+  }
 }
 
 @media (max-width: 768px) {
@@ -801,5 +961,15 @@ select.studio-select {
     max-height: 68dvh;
     z-index: 30;
     border-radius: 16px;
+  }
+}
+
+@media (max-width: 600px) {
+  .pose-dock,
+  .expression-dock {
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
   }
 }

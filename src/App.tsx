@@ -523,6 +523,7 @@ export function App() {
 
             <ExpressionDock
               activeExpression={activeExpression}
+              hidden={drawerOpen}
               onSelectExpression={handleSelectExpression}
             />
           </div>
