@@ -484,20 +484,21 @@ describe('CameraPoseClassifier', () => {
     expect(mapGestureToPose('None', 0.99)).toBeNull();
   });
 
-  it('triggers poses with debounce, prioritizes hand gestures, and rejects 1-frame glitches', () => {
+  it('triggers poses with debounce, prioritizes hand gestures, and rejects brief transition glitches', () => {
     const clf = new CameraPoseClassifier();
 
-    // Single brief 30ms frame should not trigger a pose
+    // Brief 60ms glitch should not trigger a pose
+    clf.update(0.03, [{ name: 'Victory', score: 0.9 }], neutralFace);
     const glitch = clf.update(0.03, [{ name: 'Victory', score: 0.9 }], neutralFace);
     expect(glitch.triggeredPose).toBeNull();
 
     // Returning to neutral resets candidate hold
     clf.update(0.05, [], neutralFace);
 
-    // Holding Victory >= 0.05s triggers peace swiftly (even if face disagrees)
+    // Holding Victory >= 0.18s triggers peace reliably (even if face disagrees)
     const furiousFace: CameraFaceCueInput = { ...neutralFace, browFurrow: 0.85 };
-    clf.update(0.03, [{ name: 'Victory', score: 0.88 }], furiousFace);
-    const triggered = clf.update(0.03, [{ name: 'Victory', score: 0.88 }], furiousFace);
+    clf.update(0.1, [{ name: 'Victory', score: 0.88 }], furiousFace);
+    const triggered = clf.update(0.1, [{ name: 'Victory', score: 0.88 }], furiousFace);
     expect(triggered.triggeredPose).toBe('peace');
     expect(triggered.source).toBe('gesture');
 
@@ -509,22 +510,79 @@ describe('CameraPoseClassifier', () => {
     }
     expect(cheerPose).toBe('cheer');
 
-    // Motion-blur fallback: 1 raised hand with 'None' still holds/triggers wave on matching hand side
+    // Unclassified 1-hand fallback from idle ignores brief < 0.45s holds, then falls back to wave on matching side
     const blurClf = new CameraPoseClassifier();
-    blurClf.update(0.03, [{ name: 'None', score: 0.9 }], neutralFace, 1, 'left');
-    const blurWave = blurClf.update(0.03, [{ name: 'None', score: 0.9 }], neutralFace, 1, 'left');
+    blurClf.update(0.1, [{ name: 'None', score: 0.9 }], neutralFace, 1, 'left');
+    const tooBrief = blurClf.update(0.1, [{ name: 'None', score: 0.9 }], neutralFace, 1, 'left');
+    expect(tooBrief.triggeredPose).toBeNull();
+
+    let blurWave = tooBrief;
+    for (let i = 0; i < 4; i++) {
+      const step = blurClf.update(0.1, [{ name: 'None', score: 0.9 }], neutralFace, 1, 'left');
+      if (step.triggeredPose) blurWave = step;
+    }
     expect(blurWave.triggeredPose).toBe('wave');
     expect(blurWave.triggeredHandSide).toBe('left');
     expect(blurWave.activeLabel).toContain('Left');
   });
 
+  it('ignores brief Open_Palm flashes and unclassified None transitions when switching between Thumb_Up and Thumb_Down', () => {
+    const clf = new CameraPoseClassifier();
+
+    // Raising hand with brief 'None' (0.2s) then forming Thumb_Up triggers flirty directly without flashing wave
+    for (let i = 0; i < 4; i++) {
+      const prep = clf.update(0.05, [{ name: 'None', score: 0.85 }], neutralFace, 1, 'right');
+      expect(prep.triggeredPose).toBeNull();
+    }
+    let upTriggered: string | null = null;
+    for (let i = 0; i < 5; i++) {
+      const step = clf.update(0.05, [{ name: 'Thumb_Up', score: 0.88 }], neutralFace, 1, 'right');
+      expect(step.triggeredPose).not.toBe('wave');
+      if (step.triggeredPose) upTriggered = step.triggeredPose;
+    }
+    expect(upTriggered).toBe('flirty');
+
+    // Past active lock while rotating wrist from Thumb_Up -> Thumb_Down:
+    // 0.25s of 'None' + a 0.10s accidental Open_Palm flash must NEVER trigger wave
+    for (let i = 0; i < 5; i++) {
+      const turnNone = clf.update(0.05, [{ name: 'None', score: 0.9 }], neutralFace, 1, 'right');
+      expect(turnNone.triggeredPose).toBeNull();
+    }
+    for (let i = 0; i < 2; i++) {
+      const palmFlash = clf.update(0.05, [{ name: 'Open_Palm', score: 0.72 }], neutralFace, 1, 'right');
+      expect(palmFlash.triggeredPose).toBeNull();
+    }
+
+    // Settling on Thumb_Down transitions straight from flirty -> shy
+    let downTriggered: string | null = null;
+    for (let i = 0; i < 5; i++) {
+      const step = clf.update(0.05, [{ name: 'Thumb_Down', score: 0.88 }], neutralFace, 1, 'right');
+      expect(step.triggeredPose).not.toBe('wave');
+      if (step.triggeredPose) downTriggered = step.triggeredPose;
+    }
+    expect(downTriggered).toBe('shy');
+
+    // While actively waving (explicit Open_Palm), brief 'None' motion-blur still preserves wave continuity
+    let waveTriggered: string | null = null;
+    for (let i = 0; i < 6; i++) {
+      const step = clf.update(0.05, [{ name: 'Open_Palm', score: 0.9 }], neutralFace, 1, 'left');
+      if (step.triggeredPose) waveTriggered = step.triggeredPose;
+    }
+    expect(waveTriggered).toBe('wave');
+    for (let i = 0; i < 6; i++) {
+      const blurHold = clf.update(0.08, [{ name: 'None', score: 0.85 }], neutralFace, 1, 'left');
+      expect(blurHold.triggeredPose).toBeNull();
+      expect(blurHold.activePose).toBe('wave');
+    }
+  });
+
   it('detects left vs right hand across wave, peace, and flirty and swaps hands seamlessly', () => {
     const clf = new CameraPoseClassifier();
 
-    // Right Victory -> peace right
-    clf.update(0.03, [{ name: 'Victory', score: 0.9, handSide: 'right' }], neutralFace, 1, 'right');
+    // Right Victory -> peace right (>= 0.18s)
+    clf.update(0.1, [{ name: 'Victory', score: 0.9, handSide: 'right' }], neutralFace, 1, 'right');
     const rightPeace = clf.update(
-      0.03,
+      0.1,
       [{ name: 'Victory', score: 0.9, handSide: 'right' }],
       neutralFace,
       1,
@@ -533,12 +591,12 @@ describe('CameraPoseClassifier', () => {
     expect(rightPeace.triggeredPose).toBe('peace');
     expect(rightPeace.triggeredHandSide).toBe('right');
 
-    // Wait past active lock (0.20s) then swap to Left Victory -> triggers peace left
-    clf.update(0.1, [{ name: 'Victory', score: 0.9, handSide: 'right' }], neutralFace, 1, 'right');
-    clf.update(0.1, [{ name: 'Victory', score: 0.9, handSide: 'right' }], neutralFace, 1, 'right');
-    clf.update(0.04, [{ name: 'Victory', score: 0.9, handSide: 'left' }], neutralFace, 1, 'left');
+    // Wait past active lock (0.22s) then swap to Left Victory -> triggers peace left
+    clf.update(0.12, [{ name: 'Victory', score: 0.9, handSide: 'right' }], neutralFace, 1, 'right');
+    clf.update(0.12, [{ name: 'Victory', score: 0.9, handSide: 'right' }], neutralFace, 1, 'right');
+    clf.update(0.1, [{ name: 'Victory', score: 0.9, handSide: 'left' }], neutralFace, 1, 'left');
     const leftPeace = clf.update(
-      0.04,
+      0.1,
       [{ name: 'Victory', score: 0.9, handSide: 'left' }],
       neutralFace,
       1,
@@ -549,11 +607,11 @@ describe('CameraPoseClassifier', () => {
     expect(leftPeace.activeLabel).toBe('✌️ Left Peace');
 
     // Left Thumb_Up -> flirty left
-    clf.update(0.1, [{ name: 'Victory', score: 0.9, handSide: 'left' }], neutralFace, 1, 'left');
-    clf.update(0.1, [{ name: 'Victory', score: 0.9, handSide: 'left' }], neutralFace, 1, 'left');
-    clf.update(0.04, [{ name: 'Thumb_Up', score: 0.9, handSide: 'left' }], neutralFace, 1, 'left');
+    clf.update(0.12, [{ name: 'Victory', score: 0.9, handSide: 'left' }], neutralFace, 1, 'left');
+    clf.update(0.12, [{ name: 'Victory', score: 0.9, handSide: 'left' }], neutralFace, 1, 'left');
+    clf.update(0.1, [{ name: 'Thumb_Up', score: 0.9, handSide: 'left' }], neutralFace, 1, 'left');
     const leftFlirty = clf.update(
-      0.04,
+      0.1,
       [{ name: 'Thumb_Up', score: 0.9, handSide: 'left' }],
       neutralFace,
       1,
@@ -582,9 +640,9 @@ describe('CameraPoseClassifier', () => {
   it('returns camera-triggered poses to idle after neutral hold without overriding manual poses', () => {
     const clf = new CameraPoseClassifier();
 
-    // Trigger wave via hand gesture
-    clf.update(0.04, [{ name: 'Open_Palm', score: 0.92 }], neutralFace, 1);
-    const wave = clf.update(0.04, [{ name: 'Open_Palm', score: 0.92 }], neutralFace, 1);
+    // Trigger wave via hand gesture (>= 0.18s)
+    clf.update(0.1, [{ name: 'Open_Palm', score: 0.92 }], neutralFace, 1);
+    const wave = clf.update(0.1, [{ name: 'Open_Palm', score: 0.92 }], neutralFace, 1);
     expect(wave.triggeredPose).toBe('wave');
 
     // Hold neutral past 0.65s gesture return -> returns to idle promptly

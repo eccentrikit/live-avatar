@@ -34,12 +34,14 @@ interface PoseCueMatch {
   handSide: PoseHandSide;
   label: string;
   source: Exclude<CameraPoseSource, 'none'>;
+  holdSec?: number;
 }
 
 const MIN_GESTURE_SCORE = 0.48;
-const GESTURE_HOLD_SEC = 0.05;
+const GESTURE_HOLD_SEC = 0.18;
+const UNCLASSIFIED_WAVE_HOLD_SEC = 0.45;
 const FACE_HOLD_SEC = 0.25;
-const ACTIVE_LOCK_SEC = 0.20;
+const ACTIVE_LOCK_SEC = 0.22;
 const MANUAL_GRACE_SEC = 1.2;
 const GESTURE_RETURN_SEC = 0.65;
 const FACE_RETURN_SEC = 1.4;
@@ -187,14 +189,29 @@ export class CameraPoseClassifier {
       };
     }
 
-    // Motion-blur resilient fallback: a raised moving hand whose gesture briefly reads 'None' keeps waving on its side
+    // Motion-blur resilient wave fallback:
+    // - While already waving, preserve zero-flicker wave continuity on brief 'None' frames.
+    // - While transitioning from another active hand pose (e.g., Thumb_Up -> Thumb_Down), never hijack into Wave.
+    // - From idle/neutral, require a deliberate 0.45s hold before falling back to Wave so intentional gestures can form cleanly.
     if (raisedHandCount === 1) {
-      return {
-        pose: 'wave',
-        handSide: primaryHandSide,
-        label: formatSidedGestureLabel('wave', '✋ Wave', primaryHandSide),
-        source: 'gesture',
-      };
+      if (this.cameraDrivenPose === 'wave') {
+        return {
+          pose: 'wave',
+          handSide: primaryHandSide,
+          label: formatSidedGestureLabel('wave', '✋ Wave', primaryHandSide),
+          source: 'gesture',
+        };
+      }
+      if (this.cameraDrivenPose === null || this.cameraDrivenPose === 'idle') {
+        return {
+          pose: 'wave',
+          handSide: primaryHandSide,
+          label: formatSidedGestureLabel('wave', '✋ Wave', primaryHandSide),
+          source: 'gesture',
+          holdSec: UNCLASSIFIED_WAVE_HOLD_SEC,
+        };
+      }
+      return null;
     }
 
     const faceMatch = mapFaceCueToPose(face);
@@ -290,7 +307,8 @@ export class CameraPoseClassifier {
       this.candidateHold = safeDt;
     }
 
-    const requiredHold = match.source === 'gesture' ? GESTURE_HOLD_SEC : FACE_HOLD_SEC;
+    const requiredHold =
+      match.holdSec ?? (match.source === 'gesture' ? GESTURE_HOLD_SEC : FACE_HOLD_SEC);
     if (this.candidateHold >= requiredHold && this.lockRemaining <= 0) {
       this.cameraDrivenPose = match.pose;
       this.cameraDrivenHandSide = match.handSide;
