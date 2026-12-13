@@ -1,8 +1,39 @@
-export type PoseId = 'idle' | 'flirty' | 'peace' | 'shy' | 'fierce' | 'wave' | 'cheer';
+export type PoseId =
+  | 'idle'
+  | 'wave'
+  | 'peace'
+  | 'thumbsup'
+  | 'thinking'
+  | 'flirty'
+  | 'fierce'
+  | 'shy';
 
-export type PoseHandSide = 'left' | 'right';
+export type PoseHandSide = 'left' | 'right' | 'both';
 
-export type PoseTextureKey = PoseId | 'wave_left' | 'peace_left' | 'flirty_left' | 'jump';
+export type PoseTextureKey =
+  | 'idle'
+  | 'jump'
+  | 'wave'
+  | 'wave_left'
+  | 'wave_both'
+  | 'peace'
+  | 'peace_left'
+  | 'peace_both'
+  | 'thumbsup'
+  | 'thumbsup_left'
+  | 'thumbsup_both'
+  | 'thinking'
+  | 'thinking_left'
+  | 'thinking_both'
+  | 'flirty'
+  | 'flirty_left'
+  | 'flirty_both'
+  | 'fierce'
+  | 'fierce_left'
+  | 'fierce_both'
+  | 'shy'
+  | 'shy_left'
+  | 'shy_both';
 
 export type ExpressionId =
   | 'neutral'

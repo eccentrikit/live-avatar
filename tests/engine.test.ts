@@ -26,7 +26,7 @@ import {
   mapFaceCueToPose,
   mapGestureToPose,
 } from '../src/tracking/cameraPoseClassifier';
-import { isValidTaskArchive } from '../src/tracking/faceTracker';
+import { detectHandNearChin, isValidTaskArchive } from '../src/tracking/faceTracker';
 import { EyeBlinkCalibrator } from '../src/tracking/eyeBlinkCalibrator';
 import { resolveAppAssetUrl } from '../src/utils/assetUrl';
 import { createDefaultParameters } from '../src/types/avatar';
@@ -393,13 +393,24 @@ describe('PoseController & Expanded Expressions', () => {
     expect(settled.transitionGlow).toBeCloseTo(0, 5);
   });
 
-  it('resolves sided pose texture keys and switches smoothly between right and left hand variants', () => {
+  it('resolves sided pose texture keys and switches smoothly between right, left, and both hand variants', () => {
+    expect(resolvePoseTextureKey('idle', 'both')).toBe('idle');
     expect(resolvePoseTextureKey('wave', 'right')).toBe('wave');
     expect(resolvePoseTextureKey('wave', 'left')).toBe('wave_left');
+    expect(resolvePoseTextureKey('wave', 'both')).toBe('wave_both');
     expect(resolvePoseTextureKey('peace', 'left')).toBe('peace_left');
+    expect(resolvePoseTextureKey('peace', 'both')).toBe('peace_both');
+    expect(resolvePoseTextureKey('thumbsup', 'right')).toBe('thumbsup');
+    expect(resolvePoseTextureKey('thumbsup', 'left')).toBe('thumbsup_left');
+    expect(resolvePoseTextureKey('thumbsup', 'both')).toBe('thumbsup_both');
+    expect(resolvePoseTextureKey('thinking', 'left')).toBe('thinking_left');
+    expect(resolvePoseTextureKey('thinking', 'both')).toBe('thinking_both');
     expect(resolvePoseTextureKey('flirty', 'left')).toBe('flirty_left');
-    expect(resolvePoseTextureKey('cheer', 'left')).toBe('cheer');
-    expect(resolvePoseTextureKey('fierce', 'left')).toBe('fierce');
+    expect(resolvePoseTextureKey('flirty', 'both')).toBe('flirty_both');
+    expect(resolvePoseTextureKey('fierce', 'left')).toBe('fierce_left');
+    expect(resolvePoseTextureKey('fierce', 'both')).toBe('fierce_both');
+    expect(resolvePoseTextureKey('shy', 'left')).toBe('shy_left');
+    expect(resolvePoseTextureKey('shy', 'both')).toBe('shy_both');
 
     const ctrl = new PoseController();
     expect(ctrl.setPose('wave', 'right')).toBe(true);
@@ -423,6 +434,13 @@ describe('PoseController & Expanded Expressions', () => {
     }
     expect(leftState.handSide).toBe('left');
     expect(Math.sign(leftParams.bodyYaw)).toBe(-Math.sign(rightParams.bodyYaw));
+
+    // Cycling left -> both switches seamlessly to wave_both with balanced symmetric lean
+    expect(ctrl.setPose('wave', 'both')).toBe(true);
+    expect(ctrl.getActiveHandSide()).toBe('both');
+    const bothState = ctrl.update(0.05, createDefaultParameters());
+    expect(bothState.fromKey).toBe('wave_left');
+    expect(bothState.toKey).toBe('wave_both');
   });
 
   it('maps wink and heart expressions smoothly and defines EXPRESSION_TO_POSE mappings', () => {
@@ -449,7 +467,7 @@ describe('PoseController & Expanded Expressions', () => {
   });
 });
 
-describe('FaceTracker model archive validation', () => {
+describe('FaceTracker helpers', () => {
   it('rejects Vite HTML SPA fallback responses and accepts real ZIP .task archives', () => {
     const htmlBytes = new TextEncoder().encode('<!doctype html><html><body>SPA</body></html>');
     expect(isValidTaskArchive(htmlBytes, 'text/html')).toBe(false);
@@ -459,6 +477,18 @@ describe('FaceTracker model archive validation', () => {
     const zipBytes = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00]);
     expect(isValidTaskArchive(zipBytes, 'application/octet-stream')).toBe(true);
     expect(isValidTaskArchive(zipBytes, 'text/html')).toBe(false);
+  });
+
+  it('detects hand proximity to chin for Thinking while rejecting distant or high-forehead hands', () => {
+    const makeHand = (mirroredX: number, y: number) =>
+      Array.from({ length: 21 }, () => ({ x: 1 - mirroredX, y }));
+
+    // Chin at mirrored (0.50, 0.56), faceHeight = 0.24
+    expect(detectHandNearChin(makeHand(0.51, 0.55), 0.5, 0.56, 0.24, true)).toBe(true);
+    expect(detectHandNearChin(makeHand(0.42, 0.53), 0.5, 0.56, 0.24, true)).toBe(true);
+    // Far aside (waving) or high above forehead -> false
+    expect(detectHandNearChin(makeHand(0.78, 0.50), 0.5, 0.56, 0.24, true)).toBe(false);
+    expect(detectHandNearChin(makeHand(0.50, 0.22), 0.5, 0.56, 0.24, true)).toBe(false);
   });
 });
 
@@ -474,11 +504,13 @@ describe('CameraPoseClassifier', () => {
   };
 
   it('maps hand gestures cleanly and enforces minimum confidence', () => {
-    expect(mapGestureToPose('Victory', 0.8)?.pose).toBe('peace');
     expect(mapGestureToPose('Open_Palm', 0.85)?.pose).toBe('wave');
-    expect(mapGestureToPose('Closed_Fist', 0.72)?.pose).toBe('fierce');
-    expect(mapGestureToPose('Thumb_Up', 0.75)?.pose).toBe('flirty');
+    expect(mapGestureToPose('Victory', 0.8)?.pose).toBe('peace');
+    expect(mapGestureToPose('Thumb_Up', 0.75)?.pose).toBe('thumbsup');
+    expect(mapGestureToPose('Hand_On_Chin', 0.92)?.pose).toBe('thinking');
+    expect(mapGestureToPose('Pointing_Up', 0.8)?.pose).toBe('thinking');
     expect(mapGestureToPose('ILoveYou', 0.9)?.pose).toBe('flirty');
+    expect(mapGestureToPose('Closed_Fist', 0.72)?.pose).toBe('fierce');
     expect(mapGestureToPose('Thumb_Down', 0.7)?.pose).toBe('shy');
     expect(mapGestureToPose('Victory', 0.35)).toBeNull();
     expect(mapGestureToPose('None', 0.99)).toBeNull();
@@ -502,13 +534,27 @@ describe('CameraPoseClassifier', () => {
     expect(triggered.triggeredPose).toBe('peace');
     expect(triggered.source).toBe('gesture');
 
-    // Raising 2 hands switches quickly to cheer ('Both Up') even with Open_Palm/None
-    let cheerPose = null as string | null;
-    for (let i = 0; i < 10; i++) {
-      const step = clf.update(0.05, [{ name: 'Open_Palm', score: 0.8 }], neutralFace, 2);
-      if (step.triggeredPose) cheerPose = step.triggeredPose;
+    // Wait past active lock, then raising 2 open-palm hands switches to wave (both)
+    clf.update(0.25, [{ name: 'Victory', score: 0.88 }], furiousFace);
+    let bothWavePose: string | null = null;
+    let bothWaveSide: string | null = null;
+    for (let i = 0; i < 6; i++) {
+      const step = clf.update(
+        0.05,
+        [
+          { name: 'Open_Palm', score: 0.8, handSide: 'left' },
+          { name: 'Open_Palm', score: 0.8, handSide: 'right' },
+        ],
+        neutralFace,
+        2
+      );
+      if (step.triggeredPose) {
+        bothWavePose = step.triggeredPose;
+        bothWaveSide = step.triggeredHandSide;
+      }
     }
-    expect(cheerPose).toBe('cheer');
+    expect(bothWavePose).toBe('wave');
+    expect(bothWaveSide).toBe('both');
 
     // Unclassified 1-hand fallback from idle ignores brief < 0.45s holds, then falls back to wave on matching side
     const blurClf = new CameraPoseClassifier();
@@ -529,7 +575,7 @@ describe('CameraPoseClassifier', () => {
   it('ignores brief Open_Palm flashes and unclassified None transitions when switching between Thumb_Up and Thumb_Down', () => {
     const clf = new CameraPoseClassifier();
 
-    // Raising hand with brief 'None' (0.2s) then forming Thumb_Up triggers flirty directly without flashing wave
+    // Raising hand with brief 'None' (0.2s) then forming Thumb_Up triggers thumbsup directly without flashing wave
     for (let i = 0; i < 4; i++) {
       const prep = clf.update(0.05, [{ name: 'None', score: 0.85 }], neutralFace, 1, 'right');
       expect(prep.triggeredPose).toBeNull();
@@ -540,7 +586,7 @@ describe('CameraPoseClassifier', () => {
       expect(step.triggeredPose).not.toBe('wave');
       if (step.triggeredPose) upTriggered = step.triggeredPose;
     }
-    expect(upTriggered).toBe('flirty');
+    expect(upTriggered).toBe('thumbsup');
 
     // Past active lock while rotating wrist from Thumb_Up -> Thumb_Down:
     // 0.25s of 'None' + a 0.10s accidental Open_Palm flash must NEVER trigger wave
@@ -553,7 +599,7 @@ describe('CameraPoseClassifier', () => {
       expect(palmFlash.triggeredPose).toBeNull();
     }
 
-    // Settling on Thumb_Down transitions straight from flirty -> shy
+    // Settling on Thumb_Down transitions straight from thumbsup -> shy
     let downTriggered: string | null = null;
     for (let i = 0; i < 5; i++) {
       const step = clf.update(0.05, [{ name: 'Thumb_Down', score: 0.88 }], neutralFace, 1, 'right');
@@ -576,7 +622,7 @@ describe('CameraPoseClassifier', () => {
     }
   });
 
-  it('detects left vs right hand across wave, peace, and flirty and swaps hands seamlessly', () => {
+  it('detects left, right, and both hands across peace, thumbsup, thinking, fierce, shy, flirty, and wave', () => {
     const clf = new CameraPoseClassifier();
 
     // Right Victory -> peace right (>= 0.18s)
@@ -591,9 +637,8 @@ describe('CameraPoseClassifier', () => {
     expect(rightPeace.triggeredPose).toBe('peace');
     expect(rightPeace.triggeredHandSide).toBe('right');
 
-    // Wait past active lock (0.22s) then swap to Left Victory -> triggers peace left
-    clf.update(0.12, [{ name: 'Victory', score: 0.9, handSide: 'right' }], neutralFace, 1, 'right');
-    clf.update(0.12, [{ name: 'Victory', score: 0.9, handSide: 'right' }], neutralFace, 1, 'right');
+    // Swap to Left Victory -> triggers peace left
+    clf.update(0.25, [{ name: 'Victory', score: 0.9, handSide: 'right' }], neutralFace, 1, 'right');
     clf.update(0.1, [{ name: 'Victory', score: 0.9, handSide: 'left' }], neutralFace, 1, 'left');
     const leftPeace = clf.update(
       0.1,
@@ -606,20 +651,67 @@ describe('CameraPoseClassifier', () => {
     expect(leftPeace.triggeredHandSide).toBe('left');
     expect(leftPeace.activeLabel).toBe('✌️ Left Peace');
 
-    // Left Thumb_Up -> flirty left
-    clf.update(0.12, [{ name: 'Victory', score: 0.9, handSide: 'left' }], neutralFace, 1, 'left');
-    clf.update(0.12, [{ name: 'Victory', score: 0.9, handSide: 'left' }], neutralFace, 1, 'left');
+    // Both Victory hands -> triggers peace both
+    clf.update(0.25, [{ name: 'Victory', score: 0.9, handSide: 'left' }], neutralFace, 1, 'left');
+    clf.update(
+      0.1,
+      [
+        { name: 'Victory', score: 0.9, handSide: 'left' },
+        { name: 'Victory', score: 0.9, handSide: 'right' },
+      ],
+      neutralFace,
+      2
+    );
+    const bothPeace = clf.update(
+      0.1,
+      [
+        { name: 'Victory', score: 0.9, handSide: 'left' },
+        { name: 'Victory', score: 0.9, handSide: 'right' },
+      ],
+      neutralFace,
+      2
+    );
+    expect(bothPeace.triggeredPose).toBe('peace');
+    expect(bothPeace.triggeredHandSide).toBe('both');
+    expect(bothPeace.activeLabel).toBe('✌️ Both Peace');
+
+    // Two Hand_On_Chin hands -> triggers thinking both
+    clf.update(0.25, [{ name: 'Victory', score: 0.9, handSide: 'left' }], neutralFace, 2);
+    clf.update(
+      0.1,
+      [
+        { name: 'Hand_On_Chin', score: 0.92, handSide: 'left' },
+        { name: 'Hand_On_Chin', score: 0.92, handSide: 'right' },
+      ],
+      neutralFace,
+      2
+    );
+    const bothThinking = clf.update(
+      0.1,
+      [
+        { name: 'Hand_On_Chin', score: 0.92, handSide: 'left' },
+        { name: 'Hand_On_Chin', score: 0.92, handSide: 'right' },
+      ],
+      neutralFace,
+      2
+    );
+    expect(bothThinking.triggeredPose).toBe('thinking');
+    expect(bothThinking.triggeredHandSide).toBe('both');
+    expect(bothThinking.activeLabel).toBe('🤔 Both Thinking');
+
+    // Left Thumb_Up -> thumbsup left
+    clf.update(0.25, [{ name: 'Hand_On_Chin', score: 0.9, handSide: 'left' }], neutralFace, 1, 'left');
     clf.update(0.1, [{ name: 'Thumb_Up', score: 0.9, handSide: 'left' }], neutralFace, 1, 'left');
-    const leftFlirty = clf.update(
+    const leftThumbs = clf.update(
       0.1,
       [{ name: 'Thumb_Up', score: 0.9, handSide: 'left' }],
       neutralFace,
       1,
       'left'
     );
-    expect(leftFlirty.triggeredPose).toBe('flirty');
-    expect(leftFlirty.triggeredHandSide).toBe('left');
-    expect(leftFlirty.activeLabel).toBe('👍 Left Flirty');
+    expect(leftThumbs.triggeredPose).toBe('thumbsup');
+    expect(leftThumbs.triggeredHandSide).toBe('left');
+    expect(leftThumbs.activeLabel).toBe('👍 Left Thumbs Up');
   });
 
   it('detects facial cues as fallback when no hand gesture is shown', () => {

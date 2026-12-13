@@ -147,7 +147,7 @@ export function App() {
           setActivePose(autoPose.pose);
           setActiveHandSide(autoPose.handSide);
           sceneRef.current?.setPose(autoPose.pose, autoPose.handSide);
-          if (autoPose.pose === 'wave' || autoPose.pose === 'peace' || autoPose.pose === 'cheer') {
+          if (autoPose.pose === 'wave' || autoPose.pose === 'peace' || autoPose.pose === 'thumbsup') {
             sceneRef.current?.triggerBounce(0.65);
           }
         }
@@ -251,7 +251,9 @@ export function App() {
       ? activePoseRef.current === id
         ? activeHandSideRef.current === 'right'
           ? 'left'
-          : 'right'
+          : activeHandSideRef.current === 'left'
+            ? 'both'
+            : 'right'
         : activeHandSideRef.current
       : 'right';
     activePoseRef.current = id;
@@ -259,7 +261,7 @@ export function App() {
     setActivePose(id);
     setActiveHandSide(nextSide);
     sceneRef.current?.setPose(id, nextSide);
-    if (id === 'wave' || id === 'cheer') {
+    if (id === 'wave' || id === 'thumbsup') {
       sceneRef.current?.triggerBounce(0.75);
     }
   }, []);

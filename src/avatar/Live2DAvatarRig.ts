@@ -10,7 +10,7 @@ import {
 } from '../types/avatar';
 import { SpringPhysicsSystem } from '../engine/springPhysics';
 import { JigglePhysicsSystem } from '../engine/jigglePhysics';
-import { PoseController } from '../engine/poseController';
+import { PoseController, resolvePoseTextureKey } from '../engine/poseController';
 import { BodyMotionController, MotionStateLabel } from '../engine/bodyMotionController';
 import { damp } from '../engine/filters';
 import { resolveAppAssetUrl } from '../utils/assetUrl';
@@ -23,18 +23,32 @@ import {
   selectCrispMouthViseme,
 } from './live2dMath';
 
-const POSE_KEYS: PoseTextureKey[] = [
+const CORE_POSE_KEYS: PoseTextureKey[] = ['idle', 'jump'];
+
+const ALL_POSE_KEYS: PoseTextureKey[] = [
   'idle',
-  'flirty',
-  'peace',
-  'shy',
-  'fierce',
-  'wave',
-  'cheer',
-  'wave_left',
-  'peace_left',
-  'flirty_left',
   'jump',
+  'wave',
+  'wave_left',
+  'wave_both',
+  'peace',
+  'peace_left',
+  'peace_both',
+  'thumbsup',
+  'thumbsup_left',
+  'thumbsup_both',
+  'thinking',
+  'thinking_left',
+  'thinking_both',
+  'flirty',
+  'flirty_left',
+  'flirty_both',
+  'fierce',
+  'fierce_left',
+  'fierce_both',
+  'shy',
+  'shy_left',
+  'shy_both',
 ];
 
 const CONTINUOUS_DEFORM_GLSL = /* glsl */ `
@@ -565,6 +579,8 @@ export class Live2DAvatarRig {
   private accentTextures: Partial<Record<PoseTextureKey, THREE.Texture>> = {};
   private glowTextures: Partial<Record<PoseTextureKey, THREE.Texture>> = {};
   private readonly chestMapTextures: Partial<Record<PoseTextureKey, THREE.Texture>> = {};
+  private readonly poseLoadPromises = new Map<PoseTextureKey, Promise<void>>();
+  private loadTexFn: ((url: string, linear?: boolean) => Promise<THREE.Texture>) | null = null;
 
   private baseMat: THREE.ShaderMaterial | null = null;
   private irisMat: THREE.ShaderMaterial | null = null;
@@ -661,26 +677,12 @@ export class Live2DAvatarRig {
         );
       });
 
-    const poseLoads = Promise.all(
-      POSE_KEYS.map(async (id) => {
-        const [poseTex, accentTex, glowTex, chestMapTex] = await Promise.all([
-          loadTex(`/avatar/pose_${id}.png`),
-          loadTex(`/avatar/pose_${id}_accent.png`, true),
-          loadTex(`/avatar/pose_${id}_glow.png`),
-          loadTex(`/avatar/pose_${id}_chest_weight.png`, true),
-        ]);
-        return {
-          id,
-          poseTex,
-          accentTex,
-          glowTex,
-          chestMapTex,
-        };
-      })
-    );
+    this.loadTexFn = loadTex;
+
+    const coreLoads = Promise.all(CORE_POSE_KEYS.map((id) => this.ensurePoseLoaded(id)));
 
     const [
-      poseBundle,
+      ,
       irisLeftTex,
       irisRightTex,
       eyeMaskTex,
@@ -699,7 +701,7 @@ export class Live2DAvatarRig {
       mouthHappyTex,
       mouthFrownTex,
     ] = await Promise.all([
-      poseLoads,
+      coreLoads,
       loadTex('/avatar/iris_left.png'),
       loadTex('/avatar/iris_right.png'),
       loadTex('/avatar/eye_mask.png', true),
@@ -720,13 +722,6 @@ export class Live2DAvatarRig {
     ]);
 
     if (this.disposed) return;
-
-    for (const item of poseBundle) {
-      this.poseTextures[item.id] = item.poseTex;
-      this.accentTextures[item.id] = item.accentTex;
-      this.glowTextures[item.id] = item.glowTex;
-      this.chestMapTextures[item.id] = item.chestMapTex;
-    }
 
     const lm = cfg.landmarks;
     const faceScale = cfg.faceScale || 0.59;
@@ -979,6 +974,7 @@ export class Live2DAvatarRig {
     this.setTheme(this.theme);
     this.setAccessories(this.accessories);
     this.ready = true;
+    void this.prefetchRemainingPoses();
   }
 
   private buildFloorStageRing(): void {
@@ -1253,7 +1249,47 @@ export class Live2DAvatarRig {
     return { zone, u, v };
   }
 
+  private ensurePoseLoaded(key: PoseTextureKey): Promise<void> {
+    if (this.poseTextures[key] || this.disposed || !this.loadTexFn) {
+      return Promise.resolve();
+    }
+    const existing = this.poseLoadPromises.get(key);
+    if (existing) return existing;
+
+    const loadTex = this.loadTexFn;
+    const p = Promise.all([
+      loadTex(`/avatar/pose_${key}.png`),
+      loadTex(`/avatar/pose_${key}_accent.png`, true),
+      loadTex(`/avatar/pose_${key}_glow.png`),
+      loadTex(`/avatar/pose_${key}_chest_weight.png`, true),
+    ])
+      .then(([poseTex, accentTex, glowTex, chestMapTex]) => {
+        if (this.disposed) return;
+        this.poseTextures[key] = poseTex;
+        this.accentTextures[key] = accentTex;
+        this.glowTextures[key] = glowTex;
+        this.chestMapTextures[key] = chestMapTex;
+      })
+      .catch((err) => {
+        this.poseLoadPromises.delete(key);
+        console.warn(`Deferred pose load skipped for ${key}:`, err);
+      });
+
+    this.poseLoadPromises.set(key, p);
+    return p;
+  }
+
+  private async prefetchRemainingPoses(): Promise<void> {
+    const remaining = ALL_POSE_KEYS.filter((k) => !CORE_POSE_KEYS.includes(k));
+    for (let i = 0; i < remaining.length; i += 2) {
+      if (this.disposed) return;
+      await Promise.all(remaining.slice(i, i + 2).map((k) => this.ensurePoseLoaded(k)));
+    }
+  }
+
   public setPose(pose: PoseId, handSide: PoseHandSide = 'right'): void {
+    const targetKey = resolvePoseTextureKey(pose, handSide);
+    void this.ensurePoseLoaded(targetKey);
     const changed = this.poseController.setPose(pose, handSide);
     this.jigglePhysics.triggerBounce(changed ? 0.95 : 0.45);
   }
@@ -1321,8 +1357,8 @@ export class Live2DAvatarRig {
 
     // Live hand-wave target: follow real camera hand wave on the raised side(s), or cheerful auto-wave
     const toKey = poseState.toKey;
-    const targetWaveActiveR = toKey === 'wave' || toKey === 'cheer' ? 1.0 : 0.0;
-    const targetWaveActiveL = toKey === 'wave_left' || toKey === 'cheer' ? 1.0 : 0.0;
+    const targetWaveActiveR = toKey === 'wave' || toKey === 'wave_both' ? 1.0 : 0.0;
+    const targetWaveActiveL = toKey === 'wave_left' || toKey === 'wave_both' ? 1.0 : 0.0;
     this.waveActiveR = damp(this.waveActiveR, targetWaveActiveR, 14, dt);
     this.waveActiveL = damp(this.waveActiveL, targetWaveActiveL, 14, dt);
 
@@ -1397,13 +1433,16 @@ export class Live2DAvatarRig {
       : poseState.transitionGlow;
 
     const chestA = this.chestMapTextures[activeFromKey] ?? this.chestMapTextures.idle;
-    const chestB = this.chestMapTextures[activeToKey] ?? this.chestMapTextures.idle;
+    const chestB =
+      this.chestMapTextures[activeToKey] ?? this.chestMapTextures[activeFromKey] ?? this.chestMapTextures.idle;
 
     if (this.baseMat) {
       const texA = this.poseTextures[activeFromKey] ?? this.poseTextures.idle;
-      const texB = this.poseTextures[activeToKey] ?? this.poseTextures.idle;
+      const texB =
+        this.poseTextures[activeToKey] ?? this.poseTextures[activeFromKey] ?? this.poseTextures.idle;
       const accA = this.accentTextures[activeFromKey] ?? this.accentTextures.idle;
-      const accB = this.accentTextures[activeToKey] ?? this.accentTextures.idle;
+      const accB =
+        this.accentTextures[activeToKey] ?? this.accentTextures[activeFromKey] ?? this.accentTextures.idle;
       this.baseMat.uniforms.uPoseA.value = texA;
       this.baseMat.uniforms.uPoseB.value = texB;
       this.baseMat.uniforms.uAccentMaskA.value = accA;
@@ -1473,7 +1512,8 @@ export class Live2DAvatarRig {
 
     if (this.neonMat) {
       const glowA = this.glowTextures[activeFromKey] ?? this.glowTextures.idle;
-      const glowB = this.glowTextures[activeToKey] ?? this.glowTextures.idle;
+      const glowB =
+        this.glowTextures[activeToKey] ?? this.glowTextures[activeFromKey] ?? this.glowTextures.idle;
       this.neonMat.uniforms.uGlowA.value = glowA;
       this.neonMat.uniforms.uGlowB.value = glowB;
       this.neonMat.uniforms.uChestMapA.value = chestA;

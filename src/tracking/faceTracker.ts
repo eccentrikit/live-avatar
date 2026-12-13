@@ -50,6 +50,41 @@ const HAND_CONNECTIONS: ReadonlyArray<readonly [number, number]> = [
   [13, 17], [0, 17], [17, 18], [18, 19], [19, 20],
 ];
 
+const EXPLICIT_OVERRIDE_GESTURES = new Set([
+  'Victory',
+  'Thumb_Up',
+  'Thumb_Down',
+  'Open_Palm',
+  'ILoveYou',
+  'Closed_Fist',
+]);
+
+/**
+ * Checks whether any key fingertip or index knuckle rests near the user's chin/lower jawline
+ * (mirror-aware normalized coordinates) so resting a hand on the chin triggers the Thinking pose.
+ */
+export function detectHandNearChin(
+  handLandmarks: ReadonlyArray<{ x: number; y: number }>,
+  chinX: number,
+  chinY: number,
+  faceHeight: number,
+  mirror = true
+): boolean {
+  if (!handLandmarks || handLandmarks.length < 13) return false;
+  const normH = Math.max(0.08, faceHeight);
+  for (const idx of [4, 6, 8, 12] as const) {
+    const lm = handLandmarks[idx];
+    if (!lm) continue;
+    const px = mirror ? 1 - lm.x : lm.x;
+    const py = lm.y;
+    const dist = Math.hypot((px - chinX) / 1.15, py - chinY);
+    if (dist < normH * 0.58 && py > chinY - normH * 0.42 && py < chinY + normH * 0.45) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Validates that a fetched MediaPipe .task payload is an actual ZIP archive (`PK` header)
  * rather than Vite's `200 OK` HTML SPA fallback when a local `/mediapipe/*.task` is absent.
@@ -700,6 +735,12 @@ export class FaceTracker {
           const rawGestures = gResult.gestures ?? [];
           const nextGestures: CameraGestureInput[] = [];
           const raised: Array<{ wx: number; wy: number; tiltX: number; handSide: PoseHandSide }> = [];
+          const chinLm = faceLandmarks && faceLandmarks.length > 152 ? faceLandmarks[152] : undefined;
+          const foreheadLm = faceLandmarks && faceLandmarks.length > 10 ? faceLandmarks[10] : undefined;
+          const chinX = chinLm ? (this.mirror ? 1 - chinLm.x : chinLm.x) : 0.5;
+          const chinY = chinLm?.y ?? 0.5;
+          const faceHeight =
+            chinLm && foreheadLm ? Math.max(0.08, Math.abs(chinLm.y - foreheadLm.y)) : 0.25;
 
           for (let i = 0; i < rawLandmarks.length; i++) {
             const hand = rawLandmarks[i];
@@ -717,10 +758,28 @@ export class FaceTracker {
               }
             }
 
-            if (handCats && handCats.length > 0) {
+            const topCat = handCats?.[0];
+            if (topCat) {
               nextGestures.push({
-                name: handCats[0].categoryName,
-                score: handCats[0].score,
+                name: topCat.categoryName,
+                score: topCat.score,
+                handSide,
+              });
+            }
+
+            const hasStrongExplicit = Boolean(
+              topCat && topCat.score >= 0.65 && EXPLICIT_OVERRIDE_GESTURES.has(topCat.categoryName)
+            );
+            if (
+              chinLm &&
+              foreheadLm &&
+              hand &&
+              !hasStrongExplicit &&
+              detectHandNearChin(hand, chinX, chinY, faceHeight, this.mirror)
+            ) {
+              nextGestures.push({
+                name: 'Hand_On_Chin',
+                score: 0.92,
                 handSide,
               });
             }

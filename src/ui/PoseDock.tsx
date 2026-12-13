@@ -40,7 +40,13 @@ export function PoseDock({
       {POSES.map((pose) => {
         const isActive = activePose === pose.id;
         const sideLabel =
-          isActive && isSidedPose(pose.id) ? (activeHandSide === 'left' ? ' (L)' : ' (R)') : '';
+          isActive && isSidedPose(pose.id)
+            ? activeHandSide === 'left'
+              ? ' (L)'
+              : activeHandSide === 'both'
+                ? ' (L+R)'
+                : ' (R)'
+            : '';
         return (
           <button
             key={pose.id}

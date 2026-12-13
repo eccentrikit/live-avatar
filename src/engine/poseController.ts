@@ -24,64 +24,74 @@ export const POSES: PoseMeta[] = [
     headPitchBias: 0.0,
   },
   {
-    id: 'flirty',
-    label: 'Flirty',
+    id: 'wave',
+    label: 'Wave',
     hotkey: 'W',
-    cameraCue: '👍',
-    cameraHint: 'Camera: 👍 Thumbs Up / 🤟 (matches Left/Right hand) or 😉 Wink · Click again to swap hands',
-    bodyYawBias: 0.08,
-    bodyRollBias: 0.04,
-    headPitchBias: -0.02,
+    cameraCue: '✋',
+    cameraHint: 'Camera: ✋ Open Palm or Both Hands Up (L / R / Both, follows waves!) · Click again to cycle L / R / Both',
+    bodyYawBias: -0.05,
+    bodyRollBias: -0.03,
+    headPitchBias: 0.03,
   },
   {
     id: 'peace',
     label: 'Peace',
     hotkey: 'E',
     cameraCue: '✌️',
-    cameraHint: 'Camera: ✌️ Peace Sign (matches Left/Right hand) or 😊 Smile · Click again to swap hands',
+    cameraHint: 'Camera: ✌️ Peace Sign (L / R / Both) or 😊 Smile · Click again to cycle L / R / Both',
     bodyYawBias: -0.06,
     bodyRollBias: -0.03,
     headPitchBias: 0.02,
   },
   {
-    id: 'shy',
-    label: 'Shy',
+    id: 'thumbsup',
+    label: 'Thumbs Up',
     hotkey: 'R',
-    cameraCue: '👎',
-    cameraHint: 'Camera: 👎 Thumbs Down or 😳 Shy Tilt',
-    bodyYawBias: 0.04,
-    bodyRollBias: -0.04,
-    headPitchBias: -0.05,
+    cameraCue: '👍',
+    cameraHint: 'Camera: 👍 Thumbs Up (L / R / Both) · Click again to cycle L / R / Both',
+    bodyYawBias: 0.06,
+    bodyRollBias: 0.03,
+    headPitchBias: 0.02,
+  },
+  {
+    id: 'thinking',
+    label: 'Thinking',
+    hotkey: 'T',
+    cameraCue: '🤔',
+    cameraHint: 'Camera: 🤔 Hand on Chin or ☝️ Pointing Up (L / R / Both) · Click again to cycle L / R / Both',
+    bodyYawBias: 0.05,
+    bodyRollBias: -0.035,
+    headPitchBias: -0.03,
+  },
+  {
+    id: 'flirty',
+    label: 'Flirty',
+    hotkey: 'Y',
+    cameraCue: '🤟',
+    cameraHint: 'Camera: 🤟 Love-You Sign (L / R / Both) or 😉 Wink · Click again to cycle L / R / Both',
+    bodyYawBias: 0.08,
+    bodyRollBias: 0.04,
+    headPitchBias: -0.02,
   },
   {
     id: 'fierce',
     label: 'Fierce',
-    hotkey: 'T',
+    hotkey: 'U',
     cameraCue: '✊',
-    cameraHint: 'Camera: ✊ Fist or 😠 Furrowed Brow',
+    cameraHint: 'Camera: ✊ Fist (L / R / Both) or 😠 Glare · Click again to cycle L / R / Both',
     bodyYawBias: -0.07,
     bodyRollBias: 0.03,
     headPitchBias: -0.03,
   },
   {
-    id: 'wave',
-    label: 'Wave',
-    hotkey: 'Y',
-    cameraCue: '✋',
-    cameraHint: 'Camera: ✋ Raise 1 hand & wave (matches Left/Right hand) · Click again to swap hands',
-    bodyYawBias: -0.05,
-    bodyRollBias: -0.03,
-    headPitchBias: 0.03,
-  },
-  {
-    id: 'cheer',
-    label: 'Both Up',
-    hotkey: 'U',
-    cameraCue: '🙌',
-    cameraHint: 'Camera: 🙌 Raise both hands & wave (both follow!)',
-    bodyYawBias: 0.0,
-    bodyRollBias: 0.0,
-    headPitchBias: 0.04,
+    id: 'shy',
+    label: 'Shy',
+    hotkey: 'I',
+    cameraCue: '👎',
+    cameraHint: 'Camera: 👎 Thumbs Down (L / R / Both) or 😳 Shy Tilt · Click again to cycle L / R / Both',
+    bodyYawBias: 0.04,
+    bodyRollBias: -0.04,
+    headPitchBias: -0.05,
   },
 ];
 
@@ -89,22 +99,22 @@ export const EXPRESSION_TO_POSE: Record<ExpressionId, PoseId> = {
   neutral: 'idle',
   smug: 'flirty',
   happy: 'peace',
-  surprised: 'cheer',
+  surprised: 'wave',
   shy: 'shy',
   angry: 'fierce',
-  star: 'peace',
+  star: 'thumbsup',
   wink: 'flirty',
   heart: 'peace',
 };
 
 export function isSidedPose(pose: PoseId): boolean {
-  return pose === 'wave' || pose === 'peace' || pose === 'flirty';
+  return pose !== 'idle';
 }
 
 export function resolvePoseTextureKey(pose: PoseId, side: PoseHandSide = 'right'): PoseTextureKey {
-  if (side === 'left' && isSidedPose(pose)) {
-    return `${pose}_left` as PoseTextureKey;
-  }
+  if (pose === 'idle') return 'idle';
+  if (side === 'left') return `${pose}_left` as PoseTextureKey;
+  if (side === 'both') return `${pose}_both` as PoseTextureKey;
   return pose;
 }
 
@@ -179,12 +189,23 @@ export class PoseController {
 
     this.kineticImpulse *= Math.exp(-7.5 * dt);
 
-    const sideSign = isSidedPose(this.toPose) && this.activeHandSide === 'left' ? -1 : 1;
+    const sideSign =
+      this.toPose === 'idle' || this.activeHandSide === 'both'
+        ? 0
+        : this.activeHandSide === 'left'
+          ? -1
+          : 1;
     const meta = POSES.find((p) => p.id === this.toPose) ?? POSES[0];
     this.currentYawBias = damp(this.currentYawBias, meta.bodyYawBias * sideSign, 10, dt);
     this.currentRollBias = damp(this.currentRollBias, meta.bodyRollBias * sideSign, 10, dt);
     this.currentPitchBias = damp(this.currentPitchBias, meta.headPitchBias, 10, dt);
-    const targetMobility = this.toPose === 'fierce' ? 0.85 : 1.0;
+    const targetMobility =
+      this.toPose === 'wave' && this.activeHandSide === 'both'
+        ? 0.9
+        : this.activeHandSide === 'both' &&
+            (this.toPose === 'fierce' || this.toPose === 'shy' || this.toPose === 'thinking')
+          ? 0.75
+          : 1.0;
     this.currentBustMobility = damp(this.currentBustMobility, targetMobility, 10, dt);
 
     params.bodyYaw += this.currentYawBias;
@@ -193,19 +214,25 @@ export class PoseController {
 
     // Lively pose-specific rhythmic accents
     let swayX = 0;
-    if (this.toPose === 'cheer') {
-      swayX = Math.sin(this.time * 4.5) * 0.22;
-      params.bodyRoll += Math.sin(this.time * 4.5) * 0.018;
-    } else if (this.toPose === 'wave') {
-      swayX = Math.sin(this.time * 4.2) * 0.25 * sideSign;
-      params.bodyRoll += Math.sin(this.time * 4.2) * 0.022 * sideSign;
+    if (this.toPose === 'wave') {
+      if (this.activeHandSide === 'both') {
+        swayX = Math.sin(this.time * 4.5) * 0.22;
+        params.bodyRoll += Math.sin(this.time * 4.5) * 0.018;
+      } else {
+        swayX = Math.sin(this.time * 4.2) * 0.25 * sideSign;
+        params.bodyRoll += Math.sin(this.time * 4.2) * 0.022 * sideSign;
+      }
     } else if (this.toPose === 'flirty') {
-      swayX = Math.sin(this.time * 1.9) * 0.32 * sideSign;
-      params.bodyRoll += Math.sin(this.time * 1.9) * 0.018 * sideSign;
+      swayX = Math.sin(this.time * 1.9) * 0.32 * (sideSign || 1);
+      params.bodyRoll += Math.sin(this.time * 1.9) * 0.018 * (sideSign || 1);
     } else if (this.toPose === 'shy') {
-      swayX = Math.sin(this.time * 2.2) * 0.14;
+      swayX = Math.sin(this.time * 2.2) * 0.14 * (sideSign || 1);
     } else if (this.toPose === 'peace') {
-      swayX = Math.sin(this.time * 2.8) * 0.22 * sideSign;
+      swayX = Math.sin(this.time * 2.8) * 0.22 * (sideSign || 1);
+    } else if (this.toPose === 'thumbsup') {
+      swayX = Math.sin(this.time * 3.1) * 0.2 * (sideSign || 1);
+    } else if (this.toPose === 'thinking') {
+      swayX = Math.sin(this.time * 1.5) * 0.12 * (sideSign || 1);
     }
 
     const activeCurve = Math.sin(this.transitionProgress * Math.PI);

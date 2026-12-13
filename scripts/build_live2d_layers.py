@@ -15,16 +15,28 @@ FB_H = 2048
 
 POSE_FILES = {
     "idle": "fullbody_master.jpg",
-    "flirty": "pose_flirty.jpg",
-    "peace": "pose_peace.jpg",
-    "shy": "pose_shy.jpg",
-    "fierce": "pose_fierce.jpg",
-    "wave": "pose_wave.jpg",
-    "cheer": "pose_cheer.jpg",
-    "wave_left": "pose_wave_left.jpg",
-    "peace_left": "pose_peace_left.jpg",
-    "flirty_left": "pose_flirty_left.jpg",
     "jump": "pose_jump.jpg",
+    "wave": "pose_wave.jpg",
+    "wave_left": "pose_wave_left.jpg",
+    "wave_both": "pose_cheer.jpg",
+    "peace": "pose_peace.jpg",
+    "peace_left": "pose_peace_left.jpg",
+    "peace_both": "pose_peace_both.jpg",
+    "thumbsup": "pose_thumbsup.jpg",
+    "thumbsup_left": "pose_thumbsup_left.jpg",
+    "thumbsup_both": "pose_thumbsup_both.jpg",
+    "thinking": "pose_thinking.jpg",
+    "thinking_left": "pose_thinking_left.jpg",
+    "thinking_both": "pose_thinking_both.jpg",
+    "flirty": "pose_flirty.jpg",
+    "flirty_left": "pose_flirty_left.jpg",
+    "flirty_both": "pose_flirty_both.jpg",
+    "fierce": "pose_fierce_right.jpg",
+    "fierce_left": "pose_fierce_left.jpg",
+    "fierce_both": "pose_fierce.jpg",
+    "shy": "pose_shy_right.jpg",
+    "shy_left": "pose_shy_left.jpg",
+    "shy_both": "pose_shy.jpg",
 }
 
 
@@ -805,7 +817,7 @@ def main() -> None:
     mouth_frown_fb = place_upper_rgba_on_fullbody(extract_patch(mouth_frown_rgb, 0.511, 0.427, 0.060, 0.025), scale, tx, ty)
 
     # 2. Save untouched full-body poses & generate automatic ArtMesh chest weight maps
-    for stale_glob in ("pose_*_bust*.png", "pose_*_fg*.png"):
+    for stale_glob in ("pose_*_bust*.png", "pose_*_fg*.png", "pose_cheer*.png"):
         for stale in OUT_DIR.glob(stale_glob):
             stale.unlink()
 
@@ -838,15 +850,15 @@ def main() -> None:
         pose_glow = extract_fullbody_neon_glow(padded_pose)
         pose_accent = extract_fullbody_accent_mask(padded_pose, pad_top=PAD_TOP)
 
-        padded_pose.save(OUT_DIR / f"pose_{pose_id}.png")
-        pose_glow.save(OUT_DIR / f"pose_{pose_id}_glow.png")
-        pose_accent.save(OUT_DIR / f"pose_{pose_id}_accent.png")
-        chest_weight.save(OUT_DIR / f"pose_{pose_id}_chest_weight.png")
+        padded_pose.save(OUT_DIR / f"pose_{pose_id}.png", optimize=True, compress_level=6)
+        pose_glow.save(OUT_DIR / f"pose_{pose_id}_glow.png", optimize=True, compress_level=6)
+        pose_accent.save(OUT_DIR / f"pose_{pose_id}_accent.png", optimize=True, compress_level=6)
+        chest_weight.save(OUT_DIR / f"pose_{pose_id}_chest_weight.png", optimize=True, compress_level=6)
 
         if pose_id == "idle":
-            padded_pose.save(OUT_DIR / "character_base.png")
-            pose_glow.save(OUT_DIR / "neon_glow.png")
-            pose_accent.save(OUT_DIR / "accent_mask.png")
+            padded_pose.save(OUT_DIR / "character_base.png", optimize=True, compress_level=6)
+            pose_glow.save(OUT_DIR / "neon_glow.png", optimize=True, compress_level=6)
+            pose_accent.save(OUT_DIR / "accent_mask.png", optimize=True, compress_level=6)
 
     # 3. Save shared facial overlay layers
     pad_top_rgba(iris_left_fb).save(OUT_DIR / "iris_left.png")
