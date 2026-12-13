@@ -12,12 +12,14 @@ export class MouseGazeTracker {
   public bind(): void {
     if (this.bound) return;
     window.addEventListener('pointermove', this.handlePointerMove);
+    window.addEventListener('pointerdown', this.handlePointerMove);
     this.bound = true;
   }
 
   public unbind(): void {
     if (!this.bound) return;
     window.removeEventListener('pointermove', this.handlePointerMove);
+    window.removeEventListener('pointerdown', this.handlePointerMove);
     this.bound = false;
   }
 

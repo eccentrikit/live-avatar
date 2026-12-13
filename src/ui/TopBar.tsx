@@ -50,7 +50,7 @@ export function TopBar({
       <div className="top-bar-group">
         <div className="brand-pill">
           <span className="brand-dot" />
-          <span>SERA // STUDIO</span>
+          <span className="brand-label">SERA // STUDIO</span>
         </div>
 
         <button
@@ -76,7 +76,7 @@ export function TopBar({
 
         <button
           type="button"
-          className={`pill-btn ${mouseGaze ? 'active' : ''}`}
+          className={`pill-btn desktop-only ${mouseGaze ? 'active' : ''}`}
           onClick={onToggleMouseGaze}
           title="Follow cursor gaze when webcam is off"
         >
@@ -139,7 +139,7 @@ export function TopBar({
 
         <button
           type="button"
-          className="pill-btn"
+          className="pill-btn desktop-only"
           onClick={onEnterObsCleanMode}
           title="Hide all UI for OBS capture (Shortcut: H)"
         >

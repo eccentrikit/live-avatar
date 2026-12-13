@@ -160,6 +160,7 @@ export interface DeformPointParams {
   poseSwayX: number;
   poseDipY: number;
   torsoBounce: number;
+  jumpKneeBend?: number;
 }
 
 /**
@@ -263,6 +264,7 @@ export function evaluateDeformedWorldPoint(
     footAnchor;
   dv += p.poseDipY * footAnchor;
   dv += p.torsoBounce * 0.0085 * footAnchor * smoothstep(p.hipV - 0.14, p.neckV, glV);
+  dv -= (p.jumpKneeBend ?? 0) * 0.042 * smoothstep(0.24, p.hipV + 0.04, glV);
 
   return {
     x: rotX + du * p.planeW,

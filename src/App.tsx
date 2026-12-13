@@ -11,7 +11,7 @@ import {
   ThemeConfig,
   createDefaultParameters,
 } from './types/avatar';
-import { AvatarScene } from './engine/AvatarScene';
+import { AvatarScene, AvatarTouchEvent } from './engine/AvatarScene';
 import { MotionStateLabel } from './engine/bodyMotionController';
 import { ExpressionController, EXPRESSIONS } from './engine/expressions';
 import { EXPRESSION_TO_POSE, POSES } from './engine/poseController';
@@ -85,6 +85,8 @@ export function App() {
   const [demoTalk, setDemoTalk] = useState(false);
   const [baseExcitement, setBaseExcitement] = useState(0.25);
   const [liveExcitement, setLiveExcitement] = useState(0.25);
+  const [touchRipples, setTouchRipples] = useState<Array<{ id: number; x: number; y: number; label: string }>>([]);
+  const nextRippleIdRef = useRef(1);
 
   const liveFlagsRef = useRef({
     mouseGaze: true,
@@ -97,6 +99,7 @@ export function App() {
   const dynamicExcitementRef = useRef(0);
   const prevMotionRef = useRef({ yaw: 0, pitch: 0, hx: 0, hy: 0, sx: 0, sy: 0 });
   const lastExciteSyncRef = useRef(0);
+  const touchHandlerRef = useRef<(ev: AvatarTouchEvent) => void>(() => {});
 
   useEffect(() => {
     liveFlagsRef.current.mouseGaze = mouseGazeEnabled;
@@ -208,6 +211,7 @@ export function App() {
     });
 
     scene.setStageBackground(stageBackground);
+    scene.setOnAvatarTouch((ev) => touchHandlerRef.current(ev));
     sceneRef.current = scene;
 
     return () => {
@@ -256,6 +260,32 @@ export function App() {
     setLiveExcitement(Math.min(1, baseExcitementRef.current + dynamicExcitementRef.current));
     sceneRef.current?.triggerJump(1.0);
   }, []);
+
+  const spawnTouchRipple = useCallback((x: number, y: number, label: string) => {
+    if (liveFlagsRef.current.obsClean) return;
+    const id = nextRippleIdRef.current++;
+    setTouchRipples((prev) => [...prev.slice(-4), { id, x, y, label }]);
+    window.setTimeout(() => {
+      setTouchRipples((prev) => prev.filter((r) => r.id !== id));
+    }, 560);
+  }, []);
+
+  useEffect(() => {
+    touchHandlerRef.current = (ev: AvatarTouchEvent) => {
+      if (ev.gesture === 'flick-up' || ev.gesture === 'double-tap' || ev.zone === 'lower') {
+        handleTriggerJump();
+        spawnTouchRipple(ev.clientX, ev.clientY, 'Jump!');
+      } else if (ev.zone === 'chest') {
+        handleTriggerBounce();
+        spawnTouchRipple(ev.clientX, ev.clientY, 'Bounce!');
+      } else {
+        dynamicExcitementRef.current = Math.min(1, dynamicExcitementRef.current + 0.14);
+        setLiveExcitement(Math.min(1, baseExcitementRef.current + dynamicExcitementRef.current));
+        sceneRef.current?.triggerBounce(0.75);
+        spawnTouchRipple(ev.clientX, ev.clientY, 'Pat!');
+      }
+    };
+  }, [handleTriggerBounce, handleTriggerJump, spawnTouchRipple]);
 
   const handleChangeBaseExcitement = useCallback((value: number) => {
     const clamped = Math.max(0, Math.min(1, value));
@@ -421,6 +451,17 @@ export function App() {
 
       <div ref={viewportRef} className="viewport-canvas" />
 
+      {!obsCleanMode &&
+        touchRipples.map((r) => (
+          <div
+            key={r.id}
+            className="touch-ripple"
+            style={{ left: r.x, top: r.y }}
+          >
+            <span>{r.label}</span>
+          </div>
+        ))}
+
       {!obsCleanMode && (
         <>
           <TopBar
@@ -494,6 +535,7 @@ export function App() {
               stageBackground={stageBackground}
               onChangeBackground={handleChangeBackground}
               onSelectCameraPreset={handleSelectCameraPreset}
+              onClose={() => setDrawerOpen(false)}
             />
           )}
 

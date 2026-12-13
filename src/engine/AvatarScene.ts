@@ -7,9 +7,18 @@ import {
   StageBackground,
   ThemeConfig,
 } from '../types/avatar';
-import { Live2DAvatarRig } from '../avatar/Live2DAvatarRig';
+import { AvatarTouchZone, Live2DAvatarRig } from '../avatar/Live2DAvatarRig';
 import { MotionStateLabel } from './bodyMotionController';
 import { damp } from './filters';
+
+export type AvatarTouchGesture = 'tap' | 'double-tap' | 'flick-up';
+
+export interface AvatarTouchEvent {
+  zone: AvatarTouchZone;
+  gesture: AvatarTouchGesture;
+  clientX: number;
+  clientY: number;
+}
 
 interface CameraFrameTarget {
   distance: number;
@@ -42,6 +51,21 @@ export class AvatarScene {
   private disposed = false;
 
   private readonly onFrameCallback: (dt: number) => AvatarParameters;
+  private onAvatarTouch: ((ev: AvatarTouchEvent) => void) | null = null;
+
+  private readonly raycaster = new THREE.Raycaster();
+  private readonly ndc = new THREE.Vector2();
+  private readonly activePointers = new Map<number, { x: number; y: number }>();
+  private pinchStartDist = 0;
+  private pinchStartCamDist = CAMERA_PRESETS.full.distance;
+  private touchCandidate: {
+    pointerId: number;
+    startX: number;
+    startY: number;
+    startTime: number;
+    zone: AvatarTouchZone;
+  } | null = null;
+  private lastTapTime = 0;
 
   constructor(
     container: HTMLElement,
@@ -160,14 +184,129 @@ export class AvatarScene {
   private bindEvents(): void {
     const canvas = this.renderer.domElement;
     canvas.addEventListener('wheel', this.handleWheel, { passive: false });
+    canvas.addEventListener('pointerdown', this.handlePointerDown);
+    canvas.addEventListener('pointermove', this.handlePointerMove);
+    canvas.addEventListener('pointerup', this.handlePointerUp);
+    canvas.addEventListener('pointercancel', this.handlePointerCancel);
     window.addEventListener('resize', this.handleResize);
   }
 
   private unbindEvents(): void {
     const canvas = this.renderer.domElement;
     canvas.removeEventListener('wheel', this.handleWheel);
+    canvas.removeEventListener('pointerdown', this.handlePointerDown);
+    canvas.removeEventListener('pointermove', this.handlePointerMove);
+    canvas.removeEventListener('pointerup', this.handlePointerUp);
+    canvas.removeEventListener('pointercancel', this.handlePointerCancel);
     window.removeEventListener('resize', this.handleResize);
   }
+
+  public setOnAvatarTouch(cb: ((ev: AvatarTouchEvent) => void) | null): void {
+    this.onAvatarTouch = cb;
+  }
+
+  private getPinchDistance(): number {
+    const pts = Array.from(this.activePointers.values());
+    if (pts.length < 2) return 0;
+    return Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+  }
+
+  private readonly handlePointerDown = (e: PointerEvent) => {
+    this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (this.activePointers.size >= 2) {
+      this.touchCandidate = null;
+      this.pinchStartDist = Math.max(10, this.getPinchDistance());
+      this.pinchStartCamDist = this.targetCam.distance;
+      return;
+    }
+
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+
+    this.ndc.set(
+      ((e.clientX - rect.left) / rect.width) * 2 - 1,
+      -((e.clientY - rect.top) / rect.height) * 2 + 1
+    );
+    this.raycaster.setFromCamera(this.ndc, this.camera);
+    const hit = this.rig.hitTest(this.raycaster);
+    if (hit) {
+      this.touchCandidate = {
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        startTime: performance.now(),
+        zone: hit.zone,
+      };
+    } else {
+      this.touchCandidate = null;
+    }
+  };
+
+  private readonly handlePointerMove = (e: PointerEvent) => {
+    if (!this.activePointers.has(e.pointerId)) return;
+    this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (this.activePointers.size === 2 && this.pinchStartDist > 0) {
+      const dist = this.getPinchDistance();
+      if (dist > 0) {
+        const scale = this.pinchStartDist / dist;
+        this.targetCam.distance = THREE.MathUtils.clamp(
+          this.pinchStartCamDist * scale,
+          2.1,
+          12.5
+        );
+      }
+    }
+  };
+
+  private readonly handlePointerUp = (e: PointerEvent) => {
+    this.activePointers.delete(e.pointerId);
+    if (this.activePointers.size < 2) {
+      this.pinchStartDist = 0;
+    }
+
+    const cand = this.touchCandidate;
+    if (!cand || cand.pointerId !== e.pointerId) return;
+    this.touchCandidate = null;
+
+    const now = performance.now();
+    const elapsed = now - cand.startTime;
+    const dx = e.clientX - cand.startX;
+    const dy = e.clientY - cand.startY;
+
+    if (dy < -34 && elapsed < 340) {
+      this.lastTapTime = 0;
+      this.onAvatarTouch?.({
+        zone: cand.zone,
+        gesture: 'flick-up',
+        clientX: e.clientX,
+        clientY: e.clientY,
+      });
+      return;
+    }
+
+    if (Math.hypot(dx, dy) < 22 && elapsed < 360) {
+      const isDouble = now - this.lastTapTime < 300;
+      this.lastTapTime = isDouble ? 0 : now;
+      this.onAvatarTouch?.({
+        zone: cand.zone,
+        gesture: isDouble ? 'double-tap' : 'tap',
+        clientX: e.clientX,
+        clientY: e.clientY,
+      });
+    }
+  };
+
+  private readonly handlePointerCancel = (e: PointerEvent) => {
+    this.activePointers.delete(e.pointerId);
+    if (this.touchCandidate?.pointerId === e.pointerId) {
+      this.touchCandidate = null;
+    }
+    if (this.activePointers.size < 2) {
+      this.pinchStartDist = 0;
+    }
+  };
 
   private readonly handleWheel = (e: WheelEvent) => {
     e.preventDefault();
@@ -250,7 +389,12 @@ export class AvatarScene {
     this.currentCam.targetY = damp(this.currentCam.targetY, this.targetCam.targetY, lambda, dt);
 
     const { distance, targetY } = this.currentCam;
-    const effectiveDist = Math.max(1.65, distance * (1 - this.rig.getDepthZoom() * 0.18));
+    const aspect = Math.max(0.35, this.camera.aspect);
+    const portraitScale = aspect < 0.68 ? Math.pow(0.68 / aspect, 0.36) : 1.0;
+    const effectiveDist = Math.max(
+      1.65,
+      distance * portraitScale * (1 - this.rig.getDepthZoom() * 0.18)
+    );
     this.camera.position.set(0, targetY, effectiveDist);
     this.camera.lookAt(0, targetY, 0);
   }

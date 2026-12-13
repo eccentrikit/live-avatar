@@ -4,6 +4,8 @@ import { damp } from './filters';
 
 export type MotionStateLabel = 'Grounded' | 'Airborne ↑' | 'Crouching' | 'Moving' | 'Lean-In';
 
+type JumpPhase = 'grounded' | 'anticipation' | 'airborne';
+
 export interface BodyMotionOutput {
   posX: number;
   jumpY: number;
@@ -16,28 +18,43 @@ export interface BodyMotionOutput {
   landedIntensity: number;
   landingPulse: number;
   motionLabel: MotionStateLabel;
+  kneeBend: number;
+  airPhase: number;
+  armLift: number;
+  hairFloat: number;
+  jumpSide: number;
+  jumpHeadPitch: number;
+  jumpHeadRoll: number;
 }
 
 /**
- * Pure kinetic stage-motion, ballistic jump arc, squash-and-stretch, and lean-in controller.
+ * Pure kinetic stage-motion, articulated 4-phase zero-squish jump arc, and lean-in controller.
  */
 export class BodyMotionController {
   private enabled = true;
   private range = 1.0;
 
   private posX = 0;
-  private crouchY = 0;
   private bankRoll = 0;
   private depthZoom = 0;
 
+  private phase: JumpPhase = 'grounded';
+  private anticipationTimer = 0;
+  private pendingJumpIntensity = 1.0;
   private jumpY = 0;
   private jumpVelY = 0;
-  private airborne = false;
   private jumpCooldown = 0;
   private landingPulse = 0;
+  private jumpSide = -1;
 
-  private squashPos = 0;
-  private squashVel = 0;
+  private kneeBend = 0;
+  private landingBendPos = 0;
+  private landingBendVel = 0;
+  private airPhase = 0;
+  private armLift = 0;
+  private hairFloat = 0;
+  private jumpHeadPitch = 0;
+  private jumpHeadRoll = 0;
 
   private prevStageY = 0;
   private hasPrevStageY = false;
@@ -55,20 +72,35 @@ export class BodyMotionController {
     this.range = THREE.MathUtils.clamp(safe, 0.3, 1.6);
   }
 
+  private launchNow(intensity: number): void {
+    const safeIntensity = Number.isFinite(intensity)
+      ? THREE.MathUtils.clamp(intensity, 0.35, 1.5)
+      : 1.0;
+    this.phase = 'airborne';
+    this.anticipationTimer = 0;
+    this.jumpVelY = THREE.MathUtils.clamp(
+      5.1 * safeIntensity * Math.sqrt(this.range),
+      3.6,
+      6.8
+    );
+    this.hairFloat = -0.55;
+    this.jumpCooldown = Math.max(this.jumpCooldown, 0.28);
+  }
+
   public triggerJump(intensity = 1.0): void {
-    if (this.airborne && this.jumpY > 0.25 && this.jumpVelY > 0.5) {
+    if (
+      this.phase === 'anticipation' ||
+      (this.phase === 'airborne' && this.jumpY > 0.25 && this.jumpVelY > 0.5)
+    ) {
       return;
     }
     const safeIntensity = Number.isFinite(intensity)
       ? THREE.MathUtils.clamp(intensity, 0.35, 1.5)
       : 1.0;
-    this.jumpVelY = THREE.MathUtils.clamp(
-      4.8 * safeIntensity * Math.sqrt(this.range),
-      3.2,
-      6.6
-    );
-    this.airborne = true;
-    this.squashVel = THREE.MathUtils.clamp(this.squashVel + 3.2, -12, 12);
+    this.jumpSide = -this.jumpSide;
+    this.pendingJumpIntensity = safeIntensity;
+    this.phase = 'anticipation';
+    this.anticipationTimer = 0.085;
     this.jumpCooldown = Math.max(this.jumpCooldown, 0.25);
   }
 
@@ -99,60 +131,103 @@ export class BodyMotionController {
 
     this.jumpCooldown = Math.max(0, this.jumpCooldown - dt);
 
-    // 1. Webcam jump detection (requires displacement + upward velocity so idle never triggers)
+    // 1. Webcam jump detection (skip anticipation since the user already bent knees on camera)
     const stageVelY = THREE.MathUtils.clamp((stageY - this.prevStageY) / dt, -15, 15);
     this.prevStageY = stageY;
 
-    if (this.enabled && !this.airborne && this.jumpCooldown <= 0) {
+    if (this.enabled && this.phase === 'grounded' && this.jumpCooldown <= 0) {
       if (stageY > 0.14 && stageVelY > 0.85) {
+        this.jumpSide = -this.jumpSide;
         const autoIntensity = THREE.MathUtils.clamp(
-          0.75 + stageVelY * 0.22 + stageY * 0.45,
-          0.75,
+          0.78 + stageVelY * 0.22 + stageY * 0.45,
+          0.78,
           1.35
         );
-        this.triggerJump(autoIntensity);
+        this.launchNow(autoIntensity);
         this.jumpCooldown = 0.42;
       }
     }
 
-    // 2. Ballistic jump arc & landing impact
+    // 2. Articulated 4-phase jump state machine
     let landedIntensity = 0;
-    let targetStretch = 0;
-    if (this.airborne) {
-      this.jumpVelY -= 16.5 * dt;
+    let targetAnticipationBend = 0;
+    let targetAirPhase = 0;
+    let targetArmLift = 0;
+    let targetHairFloat = 0;
+    let targetHeadPitch = 0;
+    let targetHeadRoll = 0;
+
+    if (this.phase === 'anticipation') {
+      this.anticipationTimer -= dt;
+      targetAnticipationBend = 0.65;
+      targetHeadPitch = -0.08;
+      if (this.anticipationTimer <= 0) {
+        this.launchNow(this.pendingJumpIntensity);
+      }
+    }
+
+    if (this.phase === 'airborne') {
+      this.jumpVelY -= 16.2 * dt;
       this.jumpY += this.jumpVelY * dt;
 
       if (this.jumpY > 0) {
-        targetStretch = THREE.MathUtils.clamp(this.jumpVelY * 0.015, -0.03, 0.07);
+        targetAirPhase = THREE.MathUtils.clamp(this.jumpY * 1.9, 0, 1);
+        targetArmLift = THREE.MathUtils.clamp(0.45 + this.jumpY * 1.4, 0, 1);
+        targetHairFloat = THREE.MathUtils.clamp(-this.jumpVelY * 0.16 + 0.38, -0.75, 1.0);
+        targetHeadPitch = THREE.MathUtils.clamp(this.jumpVelY * 0.024, -0.06, 0.14);
+        targetHeadRoll = this.jumpSide * 0.1 * targetAirPhase;
       } else {
         const impactVel = this.jumpVelY;
         this.jumpY = 0;
         this.jumpVelY = 0;
-        this.airborne = false;
-        landedIntensity = THREE.MathUtils.clamp(Math.abs(impactVel) / 5.2, 0.45, 1.35);
+        this.phase = 'grounded';
+        landedIntensity = THREE.MathUtils.clamp(Math.abs(impactVel) / 5.0, 0.5, 1.35);
         this.landingPulse = 1.0;
-        this.squashVel = THREE.MathUtils.clamp(
-          this.squashVel - landedIntensity * 4.8,
-          -14,
+        this.landingBendVel = THREE.MathUtils.clamp(
+          this.landingBendVel + landedIntensity * 6.5,
+          -12,
           14
         );
+        this.hairFloat = -0.35;
       }
     }
 
-    // 3. Crouch / duck when grounded
-    let targetCrouchY = 0;
-    let crouchSquashTarget = 0;
-    if (this.enabled && !this.airborne && stageY < -0.14) {
-      targetCrouchY = THREE.MathUtils.clamp(
-        (stageY + 0.14) * 0.42 * this.range,
-        -0.32,
-        0
+    // 3. Elastic knee-bend landing spring (smooth recovery to 0)
+    const subDt = dt * 0.5;
+    for (let i = 0; i < 2; i++) {
+      const acc = -140 * this.landingBendPos - 13.5 * this.landingBendVel;
+      this.landingBendVel = THREE.MathUtils.clamp(this.landingBendVel + acc * subDt, -14, 14);
+      this.landingBendPos = THREE.MathUtils.clamp(
+        this.landingBendPos + this.landingBendVel * subDt,
+        -0.1,
+        0.95
       );
-      crouchSquashTarget = THREE.MathUtils.clamp((stageY + 0.14) * 0.16, -0.09, 0);
     }
-    this.crouchY = damp(this.crouchY, targetCrouchY, 12, dt);
 
-    // 4. Horizontal stage strafing + inertial banking
+    // 4. Webcam crouch drives articulated knee bend (zero uniform squishing)
+    const crouchKneeBend =
+      this.enabled && this.phase === 'grounded' && stageY < -0.14
+        ? THREE.MathUtils.clamp(-(stageY + 0.14) * 1.15 * this.range, 0, 0.85)
+        : 0;
+    const desiredKneeBend = THREE.MathUtils.clamp(
+      Math.max(targetAnticipationBend, crouchKneeBend, this.landingBendPos),
+      0,
+      1
+    );
+    this.kneeBend = damp(
+      this.kneeBend,
+      desiredKneeBend,
+      this.phase === 'anticipation' ? 28 : 18,
+      dt
+    );
+
+    this.airPhase = damp(this.airPhase, targetAirPhase, this.phase === 'airborne' ? 16 : 18, dt);
+    this.armLift = damp(this.armLift, targetArmLift, this.phase === 'airborne' ? 16 : 12, dt);
+    this.hairFloat = damp(this.hairFloat, targetHairFloat, 11, dt);
+    this.jumpHeadPitch = damp(this.jumpHeadPitch, targetHeadPitch, 14, dt);
+    this.jumpHeadRoll = damp(this.jumpHeadRoll, targetHeadRoll, 12, dt);
+
+    // 5. Horizontal stage strafing + inertial banking + playful hop tilt
     const targetX = this.enabled
       ? THREE.MathUtils.clamp(stageX * 1.35 * this.range * xScale, -1.65, 1.65)
       : 0;
@@ -160,39 +235,25 @@ export class BodyMotionController {
     this.posX = damp(this.posX, targetX, 11, dt);
     const vx = (this.posX - prevPosX) / dt;
 
-    const targetBank = this.enabled
-      ? THREE.MathUtils.clamp(-vx * 0.032 - targetX * 0.014, -0.085, 0.085)
-      : 0;
+    const hopTilt = this.jumpSide * 0.045 * this.airPhase;
+    const targetBank =
+      (this.enabled ? THREE.MathUtils.clamp(-vx * 0.032 - targetX * 0.014, -0.085, 0.085) : 0) +
+      hopTilt;
     this.bankRoll = damp(this.bankRoll, targetBank, 12, dt);
 
-    // 5. Lean-in / step-back depth zoom
+    // 6. Lean-in / step-back depth zoom
     const targetZoom = this.enabled
       ? THREE.MathUtils.clamp(proximityZ * this.range, -0.85, 1.0)
       : 0;
     this.depthZoom = damp(this.depthZoom, targetZoom, 9, dt);
 
-    // 6. Volume-preserving squash-and-stretch spring
-    const squashTarget = this.airborne
-      ? targetStretch
-      : this.enabled
-        ? crouchSquashTarget
-        : 0;
-    const subDt = dt * 0.5;
-    for (let i = 0; i < 2; i++) {
-      const acc = -135 * (this.squashPos - squashTarget) - 12.5 * this.squashVel;
-      this.squashVel = THREE.MathUtils.clamp(this.squashVel + acc * subDt, -14, 14);
-      this.squashPos = THREE.MathUtils.clamp(this.squashPos + this.squashVel * subDt, -0.16, 0.14);
-    }
-
-    const squashY = THREE.MathUtils.clamp(1 + this.squashPos, 0.86, 1.12);
-    const squashX = 1 / Math.sqrt(squashY);
-
     this.landingPulse *= Math.exp(-4.8 * dt);
 
+    const airborne = this.phase === 'airborne';
     let motionLabel: MotionStateLabel = 'Grounded';
-    if (this.airborne) {
+    if (airborne || this.phase === 'anticipation') {
       motionLabel = 'Airborne ↑';
-    } else if (this.crouchY < -0.04) {
+    } else if (crouchKneeBend > 0.12) {
       motionLabel = 'Crouching';
     } else if (Math.abs(vx) > 0.35 || Math.abs(this.posX) > 0.25) {
       motionLabel = 'Moving';
@@ -203,15 +264,22 @@ export class BodyMotionController {
     return {
       posX: this.posX,
       jumpY: this.jumpY,
-      crouchY: this.crouchY,
-      squashX,
-      squashY,
+      crouchY: 0,
+      squashX: 1,
+      squashY: 1,
       bankRoll: this.bankRoll,
       depthZoom: this.depthZoom,
-      airborne: this.airborne,
+      airborne,
       landedIntensity,
       landingPulse: this.landingPulse,
       motionLabel,
+      kneeBend: this.kneeBend,
+      airPhase: this.airPhase,
+      armLift: this.armLift,
+      hairFloat: this.hairFloat,
+      jumpSide: this.jumpSide,
+      jumpHeadPitch: this.jumpHeadPitch,
+      jumpHeadRoll: this.jumpHeadRoll,
     };
   }
 }

@@ -65,6 +65,11 @@ const CONTINUOUS_DEFORM_GLSL = /* glsl */ `
   uniform sampler2D uChestMapA;
   uniform sampler2D uChestMapB;
   uniform float uPoseMix;
+  uniform float uJumpKneeBend;
+  uniform float uJumpAir;
+  uniform float uJumpArmLift;
+  uniform float uJumpHairFloat;
+  uniform float uJumpSide;
 
   vec3 deformContinuous25D(vec3 pos, vec2 uv) {
     vec2 fs = vec2(uFaceScale, uFaceScale * 0.72);
@@ -127,8 +132,37 @@ const CONTINUOUS_DEFORM_GLSL = /* glsl */ `
     du += hairZone * uHairSpringX * 0.014 * fs.x;
     dv += hairZone * uHairSpringY * 0.009 * fs.y;
 
-    // 8. Coherent torso bounce + unified ArtMesh per-pose chest weight deformation
+    // 8. Coherent torso bounce + articulated zero-squish jump motion + chest weight deformation
     dv += uTorsoBounce * 0.0085 * footAnchor * smoothstep(uHipPivot.y - 0.14, uNeckPivot.y, uv.y);
+
+    // 8a. Articulated knee-bend (anticipation, crouch, landing absorption) keeps head & chest proportions crisp
+    if (uJumpKneeBend > 0.001) {
+      float upperW = smoothstep(0.24, uHipPivot.y + 0.04, uv.y);
+      dv -= uJumpKneeBend * 0.042 * upperW;
+      float kneeZone = exp(-pow((uv.y - 0.24) / 0.09, 2.0));
+      du += sign(uv.x - 0.5) * kneeZone * uJumpKneeBend * 0.011;
+    }
+
+    // 8b. Airborne leg tuck, outer sleeve/jacket flare, and billowing hair float
+    if (uJumpAir > 0.001) {
+      float shinMask = 1.0 - smoothstep(0.08, 0.36, uv.y);
+      float kneeTuck = exp(-pow((uv.y - 0.22) / 0.11, 2.0));
+      dv += uJumpAir * (0.038 * shinMask + 0.014 * kneeTuck);
+      du += uJumpAir * uJumpSide * 0.018 * shinMask + sign(uv.x - 0.5) * kneeTuck * uJumpAir * 0.008;
+    }
+
+    if (uJumpArmLift > 0.001) {
+      float armSide = smoothstep(0.11, 0.21, abs(uv.x - 0.5));
+      float armVert = smoothstep(uHipPivot.y - 0.06, uHipPivot.y + 0.08, uv.y) *
+        (1.0 - smoothstep(uNeckPivot.y - 0.03, uNeckPivot.y + 0.04, uv.y));
+      dv += uJumpArmLift * 0.032 * armSide * armVert;
+      du += sign(uv.x - 0.5) * uJumpArmLift * 0.024 * armSide * armVert;
+    }
+
+    if (abs(uJumpHairFloat) > 0.001) {
+      du += sign(uv.x - uNeckPivot.x) * hairZone * max(0.0, uJumpHairFloat) * 0.018 * fs.x;
+      dv += hairZone * uJumpHairFloat * 0.022 * fs.y;
+    }
 
     if (uUseChestMap > 0.5) {
       vec3 cw = mix(texture2D(uChestMapA, uv).rgb, texture2D(uChestMapB, uv).rgb, uPoseMix);
@@ -366,6 +400,13 @@ const BLUSH_FRAGMENT = /* glsl */ `
 `;
 
 type EyeState = 'open' | 'wide' | 'smug' | 'blink' | 'happy';
+export type AvatarTouchZone = 'head' | 'chest' | 'lower';
+
+export interface AvatarTouchHit {
+  zone: AvatarTouchZone;
+  u: number;
+  v: number;
+}
 
 export class Live2DAvatarRig {
   public readonly root = new THREE.Group();
@@ -393,6 +434,7 @@ export class Live2DAvatarRig {
   private mouthMats: Record<Exclude<MouthShapeId, 'closed'>, THREE.ShaderMaterial> | null = null;
   private blushMat: THREE.ShaderMaterial | null = null;
   private neonMat: THREE.ShaderMaterial | null = null;
+  private baseMesh: THREE.Mesh | null = null;
   private floorMat: THREE.ShaderMaterial | null = null;
   private catEarMat: THREE.ShaderMaterial | null = null;
   private eqBars: Array<{ mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial }> = [];
@@ -617,6 +659,11 @@ export class Live2DAvatarRig {
       uBustMobility: { value: 1.0 },
       uPoseSwayX: { value: 0 },
       uPoseDipY: { value: 0 },
+      uJumpKneeBend: { value: 0 },
+      uJumpAir: { value: 0 },
+      uJumpArmLift: { value: 0 },
+      uJumpHairFloat: { value: 0 },
+      uJumpSide: { value: 1.0 },
       uUseChestMap: { value: useChestMap },
       uChestMapA: { value: idleChestMapTex },
       uChestMapB: { value: idleChestMapTex },
@@ -679,7 +726,14 @@ export class Live2DAvatarRig {
         uTransitionGlow: { value: 0.0 },
       },
     });
-    addLayer(this.baseMat, 0.0, 0);
+    const mesh = new THREE.Mesh(geom, this.baseMat);
+    mesh.position.z = 0.0;
+    mesh.renderOrder = 0;
+    this.avatarContent.add(mesh);
+    this.baseMesh = mesh;
+    this.baseMat.userData.themeSensitive = true;
+    this.materials.push(this.baseMat);
+    this.layerShaders.push(this.baseMat);
 
     // Layer 4: Artifact-free Sliding Irises (with Star-Eyes & Heart-Eyes)
     this.irisMat = new THREE.ShaderMaterial({
@@ -1033,6 +1087,21 @@ export class Live2DAvatarRig {
     return val;
   }
 
+  public hitTest(raycaster: THREE.Raycaster): AvatarTouchHit | null {
+    if (!this.ready || !this.baseMesh) return null;
+    this.avatarPivot.updateMatrixWorld(true);
+    const hits = raycaster.intersectObject(this.baseMesh, false);
+    const hit = hits[0];
+    if (!hit?.uv) return null;
+
+    const u = hit.uv.x;
+    const v = hit.uv.y;
+    if (u < 0.18 || u > 0.82 || v < 0.015 || v > 0.95) return null;
+
+    const zone: AvatarTouchZone = v >= 0.72 ? 'head' : v >= 0.48 ? 'chest' : 'lower';
+    return { zone, u, v };
+  }
+
   public setPose(pose: PoseId): void {
     const changed = this.poseController.setPose(pose);
     this.jigglePhysics.triggerBounce(changed ? 0.95 : 0.45);
@@ -1050,16 +1119,16 @@ export class Live2DAvatarRig {
     this.lastDepthZoom = motion.depthZoom;
     this.lastMotionLabel = motion.motionLabel;
     if (motion.landedIntensity > 0) {
-      this.jigglePhysics.triggerBounce(motion.landedIntensity * 1.05);
+      this.jigglePhysics.triggerBounce(motion.landedIntensity * 1.15);
       this.lastLandedIntensity = motion.landedIntensity;
     }
 
     this.avatarPivot.position.set(
       motion.posX,
-      this.footWorldY + motion.jumpY + motion.crouchY,
+      this.footWorldY + motion.jumpY,
       0
     );
-    this.avatarPivot.scale.set(motion.squashX, motion.squashY, 1);
+    this.avatarPivot.scale.set(1, 1, 1);
     this.avatarPivot.rotation.z = motion.bankRoll;
 
     this.floorGroup.position.x = motion.posX;
@@ -1072,14 +1141,16 @@ export class Live2DAvatarRig {
     }
 
     const poseState = this.poseController.update(dt, params);
+    const totalPitch = THREE.MathUtils.clamp(params.headPitch + motion.jumpHeadPitch, -0.55, 0.55);
+    const totalRoll = THREE.MathUtils.clamp(params.headRoll + motion.jumpHeadRoll, -0.55, 0.55);
 
     this.springPhysics.update(
       dt,
       params.headYaw,
-      params.headPitch,
-      params.headRoll,
+      totalPitch,
+      totalRoll,
       params.headX,
-      params.headY + motion.jumpY * 0.35
+      params.headY + motion.jumpY * 0.42
     );
     const jiggle = this.jigglePhysics.update(dt, params);
     const hairAngle = this.springPhysics.getBoneAngles()[0] ?? new THREE.Vector3();
@@ -1095,8 +1166,8 @@ export class Live2DAvatarRig {
 
     for (const mat of this.layerShaders) {
       mat.uniforms.uYaw.value = params.headYaw;
-      mat.uniforms.uPitch.value = params.headPitch;
-      mat.uniforms.uHeadRoll.value = params.headRoll;
+      mat.uniforms.uPitch.value = totalPitch;
+      mat.uniforms.uHeadRoll.value = totalRoll;
       mat.uniforms.uBodyYaw.value = params.bodyYaw + params.headYaw * 0.22;
       mat.uniforms.uBodyRoll.value = params.bodyRoll;
       mat.uniforms.uBreath.value = params.breath;
@@ -1116,6 +1187,11 @@ export class Live2DAvatarRig {
       mat.uniforms.uBustMobility.value = poseState.bustMobility;
       mat.uniforms.uPoseSwayX.value = poseState.swayX;
       mat.uniforms.uPoseDipY.value = poseState.dipY;
+      mat.uniforms.uJumpKneeBend.value = motion.kneeBend;
+      mat.uniforms.uJumpAir.value = motion.airPhase;
+      mat.uniforms.uJumpArmLift.value = motion.armLift;
+      mat.uniforms.uJumpHairFloat.value = motion.hairFloat;
+      mat.uniforms.uJumpSide.value = motion.jumpSide;
     }
 
     const chestA = this.chestMapTextures[poseState.fromPose] ?? this.chestMapTextures.idle;
@@ -1217,29 +1293,30 @@ export class Live2DAvatarRig {
       hipU: lm.hipPivot.x,
       hipV: imgYToGlV(lm.hipPivot.y),
       headYaw: params.headYaw,
-      headPitch: params.headPitch,
-      headRoll: params.headRoll,
+      headPitch: totalPitch,
+      headRoll: totalRoll,
       bodyYaw: params.bodyYaw + params.headYaw * 0.22,
       bodyRoll: params.bodyRoll,
       parallax: this.accessories.parallaxDepth,
       poseSwayX: poseState.swayX,
       poseDipY: poseState.dipY,
       torsoBounce: jiggle.torsoBounce,
+      jumpKneeBend: motion.kneeBend,
     };
 
     const epU = lm.earpiece.x - 0.006;
     const epV = imgYToGlV(lm.earpiece.y + 0.006);
     const eqPt = evaluateDeformedWorldPoint(epU, epV, deformParams);
     this.eqGroup.position.set(eqPt.x, eqPt.y, 0.08);
-    this.eqGroup.rotation.z = params.headRoll * 0.65 - 0.14;
+    this.eqGroup.rotation.z = totalRoll * 0.65 - 0.14;
 
     const crownPt = evaluateDeformedWorldPoint(lm.crownTop.x, imgYToGlV(lm.crownTop.y), deformParams);
     this.catEarsGroup.position.set(crownPt.x, crownPt.y, 0.07);
-    this.catEarsGroup.rotation.z = params.headRoll * 0.65;
+    this.catEarsGroup.rotation.z = totalRoll * 0.65;
 
     const headPt = evaluateDeformedWorldPoint(lm.headCenter.x, imgYToGlV(lm.headCenter.y), deformParams);
     this.fxGroup.position.set(headPt.x, headPt.y, 0.09);
-    this.fxGroup.rotation.z = params.headRoll * 0.65;
+    this.fxGroup.rotation.z = totalRoll * 0.65;
 
     this.eqGroup.visible = this.accessories.earpieceEq;
     if (this.accessories.earpieceEq) {

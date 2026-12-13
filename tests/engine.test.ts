@@ -214,6 +214,10 @@ describe('Live2D Continuous Rig & Crisp Viseme Math', () => {
       ...baseCfg,
       torsoBounce: 0.5,
     });
+    const kneeBendOnly = evaluateDeformedWorldPoint(0.6, 0.798, {
+      ...baseCfg,
+      jumpKneeBend: 0.65,
+    });
 
     // Scales displacement by planeW/planeH rather than tiny unscaled normalized UVs
     expect(turnedYaw.x - rest.x).toBeGreaterThan(0.015);
@@ -222,6 +226,7 @@ describe('Live2D Continuous Rig & Crisp Viseme Math', () => {
     expect(turnedYaw.y - rest.y).toBeGreaterThan(0.2 * 0.03 * 0.59 * 0.72);
     expect(Math.hypot(rollOnly.x - rest.x, rollOnly.y - rest.y)).toBeGreaterThan(0.05);
     expect(bounceOnly.y - rest.y).toBeGreaterThan(0.015);
+    expect(kneeBendOnly.y - rest.y).toBeLessThan(-0.08);
     expect(Number.isFinite(rollOnly.x)).toBe(true);
     expect(Number.isFinite(bounceOnly.y)).toBe(true);
   });
@@ -500,39 +505,61 @@ describe('CameraPoseClassifier', () => {
 });
 
 describe('BodyMotionController', () => {
-  it('executes manual ballistic jumps with takeoff stretch, landing impact, and settles cleanly', () => {
+  it('executes articulated 4-phase zero-squish jump with anticipation, leg tuck, arm/hair float, and landing knee bend', () => {
     const ctrl = new BodyMotionController();
     const base = createDefaultParameters();
 
     ctrl.triggerJump(1.0);
+    let anticipationBend = 0;
     let peakY = 0;
-    let maxStretch = 1;
+    let maxAirPhase = 0;
+    let maxArmLift = 0;
+    let maxHairMag = 0;
     let landedImpact = 0;
     let landingPulseAfter = 0;
+    let landingKneeBend = 0;
 
-    for (let i = 0; i < 60; i++) {
+    for (let i = 0; i < 65; i++) {
       const out = ctrl.update(1 / 60, base);
-      peakY = Math.max(peakY, out.jumpY);
-      maxStretch = Math.max(maxStretch, out.squashY);
+      // Zero uniform squishing at every frame
+      expect(out.squashX).toBe(1);
+      expect(out.squashY).toBe(1);
+      if (!out.airborne && landedImpact === 0) {
+        anticipationBend = Math.max(anticipationBend, out.kneeBend);
+      }
+      if (out.airborne) {
+        peakY = Math.max(peakY, out.jumpY);
+        maxAirPhase = Math.max(maxAirPhase, out.airPhase);
+        maxArmLift = Math.max(maxArmLift, out.armLift);
+        maxHairMag = Math.max(maxHairMag, Math.abs(out.hairFloat));
+      }
       if (out.landedIntensity > 0) {
         landedImpact = out.landedIntensity;
         landingPulseAfter = out.landingPulse;
       }
+      if (landedImpact > 0) {
+        landingKneeBend = Math.max(landingKneeBend, out.kneeBend);
+      }
     }
 
+    expect(anticipationBend).toBeGreaterThan(0.2);
     expect(peakY).toBeGreaterThan(0.35);
-    expect(maxStretch).toBeGreaterThan(1.01);
+    expect(maxAirPhase).toBeGreaterThan(0.5);
+    expect(maxArmLift).toBeGreaterThan(0.5);
+    expect(maxHairMag).toBeGreaterThan(0.1);
     expect(landedImpact).toBeGreaterThan(0.4);
     expect(landingPulseAfter).toBeGreaterThan(0.8);
+    expect(landingKneeBend).toBeGreaterThan(0.15);
 
-    // Settle back down after landing
+    // Settle back down cleanly after landing
     for (let i = 0; i < 60; i++) {
       ctrl.update(1 / 60, base);
     }
     const settled = ctrl.update(1 / 60, base);
     expect(settled.airborne).toBe(false);
     expect(settled.jumpY).toBe(0);
-    expect(settled.squashY).toBeCloseTo(1, 2);
+    expect(settled.kneeBend).toBeLessThan(0.02);
+    expect(settled.squashY).toBe(1);
   });
 
   it('detects rapid upward webcam jumps while ignoring slow posture drift', () => {
@@ -545,7 +572,7 @@ describe('BodyMotionController', () => {
       expect(out.airborne).toBe(false);
     }
 
-    // Sudden upward jump spike triggers airborne state
+    // Sudden upward jump spike launches airborne immediately
     const fresh = new BodyMotionController();
     fresh.update(0.016, base);
     const jumpFrame = fresh.update(0.016, { ...base, stageY: 0.35 });
@@ -553,7 +580,7 @@ describe('BodyMotionController', () => {
     expect(jumpFrame.motionLabel).toBe('Airborne ↑');
   });
 
-  it('handles horizontal strafing, crouching, lean-in zoom, disable reset, and NaN dt safely', () => {
+  it('handles horizontal strafing, articulated crouch knee-bend, lean-in zoom, disable reset, and NaN dt safely', () => {
     const ctrl = new BodyMotionController();
     const base = createDefaultParameters();
 
@@ -566,13 +593,13 @@ describe('BodyMotionController', () => {
     expect(moveOut.bankRoll).toBeLessThan(0);
     expect(moveOut.depthZoom).toBeGreaterThan(0.45);
 
-    // Crouch
+    // Articulated crouch (knee bend without squishing)
     let crouchOut = moveOut;
     for (let i = 0; i < 30; i++) {
       crouchOut = ctrl.update(1 / 60, { ...base, stageY: -0.75 });
     }
-    expect(crouchOut.crouchY).toBeLessThan(-0.05);
-    expect(crouchOut.squashY).toBeLessThan(1.0);
+    expect(crouchOut.kneeBend).toBeGreaterThan(0.2);
+    expect(crouchOut.squashY).toBe(1);
     expect(crouchOut.motionLabel).toBe('Crouching');
 
     // NaN/huge dt safety
@@ -583,17 +610,17 @@ describe('BodyMotionController', () => {
       proximityZ: -99,
     });
     expect(Number.isFinite(weird.posX)).toBe(true);
-    expect(Number.isFinite(weird.squashY)).toBe(true);
+    expect(Number.isFinite(weird.kneeBend)).toBe(true);
     expect(Number.isFinite(weird.depthZoom)).toBe(true);
 
-    // Disable stageMotion cleanly returns posX, crouchY, depthZoom toward 0
+    // Disable stageMotion cleanly returns posX, kneeBend, depthZoom toward 0
     ctrl.setEnabled(false);
     let offOut = weird;
     for (let i = 0; i < 90; i++) {
       offOut = ctrl.update(1 / 60, { ...base, stageX: 0.9, stageY: -0.9, proximityZ: 0.9 });
     }
     expect(Math.abs(offOut.posX)).toBeLessThan(0.01);
-    expect(Math.abs(offOut.crouchY)).toBeLessThan(0.01);
+    expect(Math.abs(offOut.kneeBend)).toBeLessThan(0.01);
     expect(Math.abs(offOut.depthZoom)).toBeLessThan(0.01);
   });
 });

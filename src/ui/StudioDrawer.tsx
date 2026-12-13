@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Activity, Check, Copy, Palette, Video } from 'lucide-react';
+import { Activity, Check, Copy, Palette, Video, X } from 'lucide-react';
 import {
   AccessoryConfig,
   CameraPreset,
@@ -60,6 +60,7 @@ interface StudioDrawerProps {
   stageBackground: StageBackground;
   onChangeBackground: (bg: StageBackground) => void;
   onSelectCameraPreset: (preset: CameraPreset) => void;
+  onClose?: () => void;
 }
 
 export function StudioDrawer(props: StudioDrawerProps) {
@@ -107,6 +108,17 @@ export function StudioDrawer(props: StudioDrawerProps) {
           <Video size={13} />
           <span>Stage / OBS</span>
         </button>
+        {props.onClose && (
+          <button
+            type="button"
+            className="drawer-close-btn"
+            onClick={props.onClose}
+            title="Close Studio panel"
+            aria-label="Close Studio panel"
+          >
+            <X size={14} />
+          </button>
+        )}
       </div>
 
       <div className="drawer-body">

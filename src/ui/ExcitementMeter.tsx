@@ -46,7 +46,7 @@ export function ExcitementMeter({
         />
       </div>
 
-      <label className="slider-field excitement-slider">
+      <label className="slider-field excitement-slider excitement-base-wrap">
         <span className="slider-header">
           <span>Base Level</span>
           <span className="slider-val">{Math.round(baseExcitement * 100)}%</span>
