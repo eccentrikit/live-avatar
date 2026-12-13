@@ -5,6 +5,7 @@ import {
   CameraPreset,
   DEFAULT_ACCESSORIES,
   ExpressionId,
+  PoseHandSide,
   PoseId,
   StageBackground,
   THEME_PRESETS,
@@ -14,7 +15,7 @@ import {
 import { AvatarScene, AvatarTouchEvent } from './engine/AvatarScene';
 import { MotionStateLabel } from './engine/bodyMotionController';
 import { ExpressionController, EXPRESSIONS } from './engine/expressions';
-import { EXPRESSION_TO_POSE, POSES } from './engine/poseController';
+import { EXPRESSION_TO_POSE, POSES, isSidedPose } from './engine/poseController';
 import { IdleController } from './engine/idleController';
 import { AudioLipSync, VowelId } from './tracking/audioLipSync';
 import { CameraDeviceInfo, CameraPoseTelemetry, FaceTracker } from './tracking/faceTracker';
@@ -52,6 +53,9 @@ export function App() {
   const [stageBackground, setStageBackground] = useState<StageBackground>(initialQuery.bg);
   const [activeExpression, setActiveExpression] = useState<ExpressionId>('neutral');
   const [activePose, setActivePose] = useState<PoseId>('idle');
+  const [activeHandSide, setActiveHandSide] = useState<PoseHandSide>('right');
+  const activePoseRef = useRef<PoseId>('idle');
+  const activeHandSideRef = useRef<PoseHandSide>('right');
   const [activeCamera, setActiveCamera] = useState<CameraPreset>('full');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [obsCleanMode, setObsCleanMode] = useState(initialQuery.obsParam);
@@ -138,9 +142,12 @@ export function App() {
         ft.update(dt, params, micOn);
         const autoPose = ft.consumeAutoPose();
         if (autoPose && liveFlagsRef.current.cameraPose) {
-          setActivePose(autoPose);
-          sceneRef.current?.setPose(autoPose);
-          if (autoPose === 'wave' || autoPose === 'peace' || autoPose === 'cheer') {
+          activePoseRef.current = autoPose.pose;
+          activeHandSideRef.current = autoPose.handSide;
+          setActivePose(autoPose.pose);
+          setActiveHandSide(autoPose.handSide);
+          sceneRef.current?.setPose(autoPose.pose, autoPose.handSide);
+          if (autoPose.pose === 'wave' || autoPose.pose === 'peace' || autoPose.pose === 'cheer') {
             sceneRef.current?.triggerBounce(0.65);
           }
         }
@@ -240,8 +247,18 @@ export function App() {
 
   const handleSelectPose = useCallback((id: PoseId) => {
     faceTrackerRef.current.notifyManualPose();
+    const nextSide: PoseHandSide = isSidedPose(id)
+      ? activePoseRef.current === id
+        ? activeHandSideRef.current === 'right'
+          ? 'left'
+          : 'right'
+        : activeHandSideRef.current
+      : 'right';
+    activePoseRef.current = id;
+    activeHandSideRef.current = nextSide;
     setActivePose(id);
-    sceneRef.current?.setPose(id);
+    setActiveHandSide(nextSide);
+    sceneRef.current?.setPose(id, nextSide);
     if (id === 'wave' || id === 'cheer') {
       sceneRef.current?.triggerBounce(0.75);
     }
@@ -255,8 +272,12 @@ export function App() {
     }
     if (liveFlagsRef.current.autoPose) {
       const mappedPose = EXPRESSION_TO_POSE[id];
+      const nextSide: PoseHandSide = isSidedPose(mappedPose) ? activeHandSideRef.current : 'right';
+      activePoseRef.current = mappedPose;
+      activeHandSideRef.current = nextSide;
       setActivePose(mappedPose);
-      sceneRef.current?.setPose(mappedPose);
+      setActiveHandSide(nextSide);
+      sceneRef.current?.setPose(mappedPose, nextSide);
     }
   }, []);
 
@@ -489,6 +510,7 @@ export function App() {
           <div className="bottom-docks">
             <PoseDock
               activePose={activePose}
+              activeHandSide={activeHandSide}
               autoPose={accessories.autoPose}
               cameraPoseActive={webcamActive && cameraPoseEnabled}
               onSelectPose={handleSelectPose}

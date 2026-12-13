@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { FaceLandmarker, FilesetResolver, GestureRecognizer } from '@mediapipe/tasks-vision';
-import { AvatarParameters, PoseId } from '../types/avatar';
+import { AvatarParameters, PoseHandSide, PoseId } from '../types/avatar';
 import { OneEuroFilter } from '../engine/filters';
 import {
   CameraGestureInput,
@@ -30,6 +30,11 @@ export interface CameraPoseTelemetry {
   candidateLabel: string;
   source: CameraPoseSource;
   gestureState: GestureEngineState;
+}
+
+export interface AutoPoseDecision {
+  pose: PoseId;
+  handSide: PoseHandSide;
 }
 
 const REMOTE_MODEL_URL =
@@ -115,13 +120,15 @@ export class FaceTracker {
   private latestGestures: CameraGestureInput[] = [];
   private latestHandLandmarks: Array<Array<{ x: number; y: number; z: number }>> = [];
   private latestHandsRaised = 0;
+  private latestPrimaryHandSide: PoseHandSide = 'right';
+  private lastSingleHandSide: PoseHandSide = 'right';
   private anchorHandLX: number | null = null;
   private anchorHandRX: number | null = null;
   private latestWaveLX = 0;
   private latestWaveLY = 0;
   private latestWaveRX = 0;
   private latestWaveRY = 0;
-  private pendingAutoPose: PoseId | null = null;
+  private pendingAutoPose: AutoPoseDecision | null = null;
   private latestActiveCue = '';
   private latestCandidateCue = '';
   private latestCueSource: CameraPoseSource = 'none';
@@ -310,7 +317,7 @@ export class FaceTracker {
     this.latestActiveCue = '';
   }
 
-  public consumeAutoPose(): PoseId | null {
+  public consumeAutoPose(): AutoPoseDecision | null {
     const next = this.pendingAutoPose;
     this.pendingAutoPose = null;
     return next;
@@ -676,26 +683,51 @@ export class FaceTracker {
         this.lastGestureMs = gestureTs;
         try {
           const gResult = this.gestureRecognizer.recognizeForVideo(this.videoEl, gestureTs);
-          const nextGestures: CameraGestureInput[] = [];
-          for (const handCats of gResult.gestures ?? []) {
-            if (handCats && handCats.length > 0) {
-              nextGestures.push({ name: handCats[0].categoryName, score: handCats[0].score });
+          const mirroredFaceX = this.hasCalibratedCenter
+            ? this.mirror
+              ? 1 - this.rawFaceX
+              : this.rawFaceX
+            : 0.5;
+          const classifySide = (wx: number): PoseHandSide => {
+            const dxFace = wx - mirroredFaceX;
+            if (Math.abs(dxFace) < 0.025) {
+              return this.lastSingleHandSide;
             }
-          }
-          this.latestGestures = nextGestures;
-          this.latestHandLandmarks = gResult.landmarks ?? [];
+            return dxFace < 0 ? 'left' : 'right';
+          };
 
-          const raised: Array<{ wx: number; wy: number; tiltX: number }> = [];
-          for (const hand of this.latestHandLandmarks) {
-            if (!hand || hand.length < 13) continue;
-            const wx = this.mirror ? 1 - hand[0].x : hand[0].x;
-            const wy = hand[0].y;
-            const tx = this.mirror ? 1 - hand[12].x : hand[12].x;
-            const ty = hand[12].y;
-            if (wy < 0.86 || ty < 0.78) {
-              raised.push({ wx, wy, tiltX: tx - wx });
+          const rawLandmarks = gResult.landmarks ?? [];
+          const rawGestures = gResult.gestures ?? [];
+          const nextGestures: CameraGestureInput[] = [];
+          const raised: Array<{ wx: number; wy: number; tiltX: number; handSide: PoseHandSide }> = [];
+
+          for (let i = 0; i < rawLandmarks.length; i++) {
+            const hand = rawLandmarks[i];
+            const handCats = rawGestures[i];
+            let handSide: PoseHandSide = 'right';
+
+            if (hand && hand.length >= 13) {
+              const wx = this.mirror ? 1 - hand[0].x : hand[0].x;
+              const wy = hand[0].y;
+              const tx = this.mirror ? 1 - hand[12].x : hand[12].x;
+              const ty = hand[12].y;
+              handSide = classifySide(wx);
+              if (wy < 0.86 || ty < 0.78) {
+                raised.push({ wx, wy, tiltX: tx - wx, handSide });
+              }
+            }
+
+            if (handCats && handCats.length > 0) {
+              nextGestures.push({
+                name: handCats[0].categoryName,
+                score: handCats[0].score,
+                handSide,
+              });
             }
           }
+
+          this.latestGestures = nextGestures;
+          this.latestHandLandmarks = rawLandmarks;
           this.latestHandsRaised = raised.length;
 
           let targetLX = 0;
@@ -729,17 +761,34 @@ export class FaceTracker {
             targetRY = THREE.MathUtils.clamp((0.68 - rightHand.wy) * 2.4, -1, 1);
           } else if (raised.length === 1) {
             const single = raised[0];
-            this.anchorHandLX = null;
-            this.anchorHandRX =
-              this.anchorHandRX === null
-                ? single.wx
-                : this.anchorHandRX + (single.wx - this.anchorHandRX) * 0.04;
-            targetRX = THREE.MathUtils.clamp(
-              single.tiltX * 2.8 + (single.wx - this.anchorHandRX) * 4.5,
-              -1,
-              1
-            );
-            targetRY = THREE.MathUtils.clamp((0.68 - single.wy) * 2.4, -1, 1);
+            this.lastSingleHandSide = single.handSide;
+            this.latestPrimaryHandSide = single.handSide;
+
+            if (single.handSide === 'left') {
+              this.anchorHandRX = null;
+              this.anchorHandLX =
+                this.anchorHandLX === null
+                  ? single.wx
+                  : this.anchorHandLX + (single.wx - this.anchorHandLX) * 0.04;
+              targetLX = THREE.MathUtils.clamp(
+                single.tiltX * 2.8 + (single.wx - this.anchorHandLX) * 4.5,
+                -1,
+                1
+              );
+              targetLY = THREE.MathUtils.clamp((0.68 - single.wy) * 2.4, -1, 1);
+            } else {
+              this.anchorHandLX = null;
+              this.anchorHandRX =
+                this.anchorHandRX === null
+                  ? single.wx
+                  : this.anchorHandRX + (single.wx - this.anchorHandRX) * 0.04;
+              targetRX = THREE.MathUtils.clamp(
+                single.tiltX * 2.8 + (single.wx - this.anchorHandRX) * 4.5,
+                -1,
+                1
+              );
+              targetRY = THREE.MathUtils.clamp((0.68 - single.wy) * 2.4, -1, 1);
+            }
           } else {
             this.anchorHandLX = null;
             this.anchorHandRX = null;
@@ -773,13 +822,17 @@ export class FaceTracker {
           headPitch: this.latest.headPitch ?? 0,
           headRoll: this.latest.headRoll ?? 0,
         },
-        this.latestHandsRaised
+        this.latestHandsRaised,
+        this.latestPrimaryHandSide
       );
       this.latestActiveCue = step.activeLabel;
       this.latestCandidateCue = step.candidateLabel;
       this.latestCueSource = step.source;
       if (step.triggeredPose) {
-        this.pendingAutoPose = step.triggeredPose;
+        this.pendingAutoPose = {
+          pose: step.triggeredPose,
+          handSide: step.triggeredHandSide,
+        };
       }
     }
 

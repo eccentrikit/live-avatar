@@ -3,6 +3,7 @@ import {
   AccessoryConfig,
   AvatarParameters,
   CameraPreset,
+  PoseHandSide,
   PoseId,
   StageBackground,
   ThemeConfig,
@@ -379,8 +380,12 @@ export class AvatarScene {
     return this.rig.consumeLandingImpact();
   }
 
-  public setPose(pose: PoseId): void {
-    this.rig.setPose(pose);
+  public setPose(pose: PoseId, handSide: PoseHandSide = 'right'): void {
+    this.rig.setPose(pose, handSide);
+  }
+
+  public getActiveHandSide(): PoseHandSide {
+    return this.rig.getActiveHandSide();
   }
 
   private updateCameraTransform(dt: number): void {

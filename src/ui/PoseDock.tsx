@@ -1,9 +1,10 @@
 import { ArrowUp, Sparkles, Zap } from 'lucide-react';
-import { PoseId } from '../types/avatar';
-import { POSES } from '../engine/poseController';
+import { PoseHandSide, PoseId } from '../types/avatar';
+import { POSES, isSidedPose } from '../engine/poseController';
 
 interface PoseDockProps {
   activePose: PoseId;
+  activeHandSide: PoseHandSide;
   autoPose: boolean;
   cameraPoseActive: boolean;
   onSelectPose: (id: PoseId) => void;
@@ -14,6 +15,7 @@ interface PoseDockProps {
 
 export function PoseDock({
   activePose,
+  activeHandSide,
   autoPose,
   cameraPoseActive,
   onSelectPose,
@@ -35,26 +37,34 @@ export function PoseDock({
 
       <span className="dock-divider" />
 
-      {POSES.map((pose) => (
-        <button
-          key={pose.id}
-          type="button"
-          className={`pose-btn ${activePose === pose.id ? 'active' : ''}`}
-          onClick={() => onSelectPose(pose.id)}
-          title={`${pose.label} (Hotkey: ${pose.hotkey}) — ${pose.cameraHint}`}
-        >
-          <span className="hotkey-badge">{pose.hotkey}</span>
-          <span>{pose.label}</span>
-          {pose.cameraCue && (
-            <span
-              className={`pose-cam-cue ${cameraPoseActive ? 'live' : ''}`}
-              aria-hidden="true"
-            >
-              {pose.cameraCue}
+      {POSES.map((pose) => {
+        const isActive = activePose === pose.id;
+        const sideLabel =
+          isActive && isSidedPose(pose.id) ? (activeHandSide === 'left' ? ' (L)' : ' (R)') : '';
+        return (
+          <button
+            key={pose.id}
+            type="button"
+            className={`pose-btn ${isActive ? 'active' : ''}`}
+            onClick={() => onSelectPose(pose.id)}
+            title={`${pose.label}${sideLabel} (Hotkey: ${pose.hotkey}) — ${pose.cameraHint}`}
+          >
+            <span className="hotkey-badge">{pose.hotkey}</span>
+            <span>
+              {pose.label}
+              {sideLabel}
             </span>
-          )}
-        </button>
-      ))}
+            {pose.cameraCue && (
+              <span
+                className={`pose-cam-cue ${cameraPoseActive ? 'live' : ''}`}
+                aria-hidden="true"
+              >
+                {pose.cameraCue}
+              </span>
+            )}
+          </button>
+        );
+      })}
 
       <span className="dock-divider" />
 

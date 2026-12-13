@@ -21,6 +21,9 @@ POSE_FILES = {
     "fierce": "pose_fierce.jpg",
     "wave": "pose_wave.jpg",
     "cheer": "pose_cheer.jpg",
+    "wave_left": "pose_wave_left.jpg",
+    "peace_left": "pose_peace_left.jpg",
+    "flirty_left": "pose_flirty_left.jpg",
 }
 
 

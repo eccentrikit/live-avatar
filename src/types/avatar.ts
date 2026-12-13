@@ -1,5 +1,9 @@
 export type PoseId = 'idle' | 'flirty' | 'peace' | 'shy' | 'fierce' | 'wave' | 'cheer';
 
+export type PoseHandSide = 'left' | 'right';
+
+export type PoseTextureKey = PoseId | 'wave_left' | 'peace_left' | 'flirty_left';
+
 export type ExpressionId =
   | 'neutral'
   | 'smug'

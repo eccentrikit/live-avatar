@@ -3,7 +3,9 @@ import {
   AccessoryConfig,
   AvatarParameters,
   DEFAULT_ACCESSORIES,
+  PoseHandSide,
   PoseId,
+  PoseTextureKey,
   ThemeConfig,
 } from '../types/avatar';
 import { SpringPhysicsSystem } from '../engine/springPhysics';
@@ -21,7 +23,18 @@ import {
   selectCrispMouthViseme,
 } from './live2dMath';
 
-const POSE_IDS: PoseId[] = ['idle', 'flirty', 'peace', 'shy', 'fierce', 'wave', 'cheer'];
+const POSE_KEYS: PoseTextureKey[] = [
+  'idle',
+  'flirty',
+  'peace',
+  'shy',
+  'fierce',
+  'wave',
+  'cheer',
+  'wave_left',
+  'peace_left',
+  'flirty_left',
+];
 
 const CONTINUOUS_DEFORM_GLSL = /* glsl */ `
   uniform vec2 uHeadCenter;
@@ -464,10 +477,10 @@ export class Live2DAvatarRig {
   private readonly geometries: THREE.BufferGeometry[] = [];
   private readonly layerShaders: THREE.ShaderMaterial[] = [];
 
-  private poseTextures: Partial<Record<PoseId, THREE.Texture>> = {};
-  private accentTextures: Partial<Record<PoseId, THREE.Texture>> = {};
-  private glowTextures: Partial<Record<PoseId, THREE.Texture>> = {};
-  private readonly chestMapTextures: Partial<Record<PoseId, THREE.Texture>> = {};
+  private poseTextures: Partial<Record<PoseTextureKey, THREE.Texture>> = {};
+  private accentTextures: Partial<Record<PoseTextureKey, THREE.Texture>> = {};
+  private glowTextures: Partial<Record<PoseTextureKey, THREE.Texture>> = {};
+  private readonly chestMapTextures: Partial<Record<PoseTextureKey, THREE.Texture>> = {};
 
   private baseMat: THREE.ShaderMaterial | null = null;
   private irisMat: THREE.ShaderMaterial | null = null;
@@ -564,7 +577,7 @@ export class Live2DAvatarRig {
       });
 
     const poseLoads = Promise.all(
-      POSE_IDS.map(async (id) => {
+      POSE_KEYS.map(async (id) => {
         const [poseTex, accentTex, glowTex, chestMapTex] = await Promise.all([
           loadTex(`/avatar/pose_${id}.png`),
           loadTex(`/avatar/pose_${id}_accent.png`, true),
@@ -1154,13 +1167,17 @@ export class Live2DAvatarRig {
     return { zone, u, v };
   }
 
-  public setPose(pose: PoseId): void {
-    const changed = this.poseController.setPose(pose);
+  public setPose(pose: PoseId, handSide: PoseHandSide = 'right'): void {
+    const changed = this.poseController.setPose(pose, handSide);
     this.jigglePhysics.triggerBounce(changed ? 0.95 : 0.45);
   }
 
   public getActivePose(): PoseId {
     return this.poseController.getActivePose();
+  }
+
+  public getActiveHandSide(): PoseHandSide {
+    return this.poseController.getActiveHandSide();
   }
 
   public applyParameters(params: AvatarParameters, dt: number, presetXScale = 1.0): void {
@@ -1216,32 +1233,24 @@ export class Live2DAvatarRig {
     const activeMouth = selectCrispMouthViseme(params);
     const isMouthClosed = activeMouth === 'closed' ? 1.0 : 0.0;
 
-    // Live hand-wave target: follow real camera hand wave when raised, otherwise lively cheerful wave
-    const toPose = poseState.toPose;
-    const targetWaveActiveR = toPose === 'wave' || toPose === 'cheer' ? 1.0 : 0.0;
-    const targetWaveActiveL = toPose === 'cheer' ? 1.0 : 0.0;
+    // Live hand-wave target: follow real camera hand wave on the raised side(s), or cheerful auto-wave
+    const toKey = poseState.toKey;
+    const targetWaveActiveR = toKey === 'wave' || toKey === 'cheer' ? 1.0 : 0.0;
+    const targetWaveActiveL = toKey === 'wave_left' || toKey === 'cheer' ? 1.0 : 0.0;
     this.waveActiveR = damp(this.waveActiveR, targetWaveActiveR, 14, dt);
     this.waveActiveL = damp(this.waveActiveL, targetWaveActiveL, 14, dt);
 
     const hasCameraHands = params.handsRaisedCount > 0;
     const autoWaveX = Math.sin(this.elapsed * 6.8) * 0.65;
     const autoWaveY = Math.cos(this.elapsed * 3.4) * 0.22;
-    const desiredRX = hasCameraHands ? params.handWaveRightX : targetWaveActiveR > 0.5 ? autoWaveX : 0;
-    const desiredRY = hasCameraHands ? params.handWaveRightY : targetWaveActiveR > 0.5 ? autoWaveY : 0;
-    const desiredLX = hasCameraHands
-      ? params.handsRaisedCount >= 2
-        ? params.handWaveLeftX
-        : 0
-      : targetWaveActiveL > 0.5
-        ? -autoWaveX
-        : 0;
-    const desiredLY = hasCameraHands
-      ? params.handsRaisedCount >= 2
-        ? params.handWaveLeftY
-        : 0
-      : targetWaveActiveL > 0.5
-        ? autoWaveY
-        : 0;
+    const desiredRX =
+      targetWaveActiveR > 0.5 ? (hasCameraHands ? params.handWaveRightX : autoWaveX) : 0;
+    const desiredRY =
+      targetWaveActiveR > 0.5 ? (hasCameraHands ? params.handWaveRightY : autoWaveY) : 0;
+    const desiredLX =
+      targetWaveActiveL > 0.5 ? (hasCameraHands ? params.handWaveLeftX : -autoWaveX) : 0;
+    const desiredLY =
+      targetWaveActiveL > 0.5 ? (hasCameraHands ? params.handWaveLeftY : autoWaveY) : 0;
 
     this.waveRX = damp(this.waveRX, desiredRX, 18, dt);
     this.waveRY = damp(this.waveRY, desiredRY, 18, dt);
@@ -1282,14 +1291,14 @@ export class Live2DAvatarRig {
       mat.uniforms.uWaveRight.value.set(this.waveRX, this.waveRY);
     }
 
-    const chestA = this.chestMapTextures[poseState.fromPose] ?? this.chestMapTextures.idle;
-    const chestB = this.chestMapTextures[poseState.toPose] ?? this.chestMapTextures.idle;
+    const chestA = this.chestMapTextures[poseState.fromKey] ?? this.chestMapTextures.idle;
+    const chestB = this.chestMapTextures[poseState.toKey] ?? this.chestMapTextures.idle;
 
     if (this.baseMat) {
-      const texA = this.poseTextures[poseState.fromPose] ?? this.poseTextures.idle;
-      const texB = this.poseTextures[poseState.toPose] ?? this.poseTextures.idle;
-      const accA = this.accentTextures[poseState.fromPose] ?? this.accentTextures.idle;
-      const accB = this.accentTextures[poseState.toPose] ?? this.accentTextures.idle;
+      const texA = this.poseTextures[poseState.fromKey] ?? this.poseTextures.idle;
+      const texB = this.poseTextures[poseState.toKey] ?? this.poseTextures.idle;
+      const accA = this.accentTextures[poseState.fromKey] ?? this.accentTextures.idle;
+      const accB = this.accentTextures[poseState.toKey] ?? this.accentTextures.idle;
       this.baseMat.uniforms.uPoseA.value = texA;
       this.baseMat.uniforms.uPoseB.value = texB;
       this.baseMat.uniforms.uAccentMaskA.value = accA;
@@ -1358,8 +1367,8 @@ export class Live2DAvatarRig {
       : 0.0;
 
     if (this.neonMat) {
-      const glowA = this.glowTextures[poseState.fromPose] ?? this.glowTextures.idle;
-      const glowB = this.glowTextures[poseState.toPose] ?? this.glowTextures.idle;
+      const glowA = this.glowTextures[poseState.fromKey] ?? this.glowTextures.idle;
+      const glowB = this.glowTextures[poseState.toKey] ?? this.glowTextures.idle;
       this.neonMat.uniforms.uGlowA.value = glowA;
       this.neonMat.uniforms.uGlowB.value = glowB;
       this.neonMat.uniforms.uChestMapA.value = chestA;

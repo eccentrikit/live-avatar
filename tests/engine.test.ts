@@ -13,7 +13,11 @@ import { SpringPhysicsSystem } from '../src/engine/springPhysics';
 import { JigglePhysicsSystem } from '../src/engine/jigglePhysics';
 import { BodyMotionController } from '../src/engine/bodyMotionController';
 import { ExpressionController } from '../src/engine/expressions';
-import { EXPRESSION_TO_POSE, PoseController } from '../src/engine/poseController';
+import {
+  EXPRESSION_TO_POSE,
+  PoseController,
+  resolvePoseTextureKey,
+} from '../src/engine/poseController';
 import { IdleController } from '../src/engine/idleController';
 import { analyzeSpectrumToVisemes } from '../src/tracking/audioLipSync';
 import {
@@ -388,6 +392,38 @@ describe('PoseController & Expanded Expressions', () => {
     expect(settled.transitionGlow).toBeCloseTo(0, 5);
   });
 
+  it('resolves sided pose texture keys and switches smoothly between right and left hand variants', () => {
+    expect(resolvePoseTextureKey('wave', 'right')).toBe('wave');
+    expect(resolvePoseTextureKey('wave', 'left')).toBe('wave_left');
+    expect(resolvePoseTextureKey('peace', 'left')).toBe('peace_left');
+    expect(resolvePoseTextureKey('flirty', 'left')).toBe('flirty_left');
+    expect(resolvePoseTextureKey('cheer', 'left')).toBe('cheer');
+    expect(resolvePoseTextureKey('fierce', 'left')).toBe('fierce');
+
+    const ctrl = new PoseController();
+    expect(ctrl.setPose('wave', 'right')).toBe(true);
+    let rightParams = createDefaultParameters();
+    for (let i = 0; i < 20; i++) {
+      rightParams = createDefaultParameters();
+      ctrl.update(1 / 60, rightParams);
+    }
+
+    // Switching the same pose from right hand to left hand creates a new transition & mirrors lean
+    expect(ctrl.setPose('wave', 'left')).toBe(true);
+    expect(ctrl.getActiveHandSide()).toBe('left');
+    let leftState = ctrl.update(0.05, createDefaultParameters());
+    expect(leftState.fromKey).toBe('wave');
+    expect(leftState.toKey).toBe('wave_left');
+
+    let leftParams = createDefaultParameters();
+    for (let i = 0; i < 25; i++) {
+      leftParams = createDefaultParameters();
+      leftState = ctrl.update(1 / 60, leftParams);
+    }
+    expect(leftState.handSide).toBe('left');
+    expect(Math.sign(leftParams.bodyYaw)).toBe(-Math.sign(rightParams.bodyYaw));
+  });
+
   it('maps wink and heart expressions smoothly and defines EXPRESSION_TO_POSE mappings', () => {
     const ctrl = new ExpressionController();
     ctrl.setExpression('wink');
@@ -472,11 +508,59 @@ describe('CameraPoseClassifier', () => {
     }
     expect(cheerPose).toBe('cheer');
 
-    // Motion-blur fallback: 1 raised hand with 'None' still holds/triggers wave
+    // Motion-blur fallback: 1 raised hand with 'None' still holds/triggers wave on matching hand side
     const blurClf = new CameraPoseClassifier();
-    blurClf.update(0.03, [{ name: 'None', score: 0.9 }], neutralFace, 1);
-    const blurWave = blurClf.update(0.03, [{ name: 'None', score: 0.9 }], neutralFace, 1);
+    blurClf.update(0.03, [{ name: 'None', score: 0.9 }], neutralFace, 1, 'left');
+    const blurWave = blurClf.update(0.03, [{ name: 'None', score: 0.9 }], neutralFace, 1, 'left');
     expect(blurWave.triggeredPose).toBe('wave');
+    expect(blurWave.triggeredHandSide).toBe('left');
+    expect(blurWave.activeLabel).toContain('Left');
+  });
+
+  it('detects left vs right hand across wave, peace, and flirty and swaps hands seamlessly', () => {
+    const clf = new CameraPoseClassifier();
+
+    // Right Victory -> peace right
+    clf.update(0.03, [{ name: 'Victory', score: 0.9, handSide: 'right' }], neutralFace, 1, 'right');
+    const rightPeace = clf.update(
+      0.03,
+      [{ name: 'Victory', score: 0.9, handSide: 'right' }],
+      neutralFace,
+      1,
+      'right'
+    );
+    expect(rightPeace.triggeredPose).toBe('peace');
+    expect(rightPeace.triggeredHandSide).toBe('right');
+
+    // Wait past active lock (0.20s) then swap to Left Victory -> triggers peace left
+    clf.update(0.1, [{ name: 'Victory', score: 0.9, handSide: 'right' }], neutralFace, 1, 'right');
+    clf.update(0.1, [{ name: 'Victory', score: 0.9, handSide: 'right' }], neutralFace, 1, 'right');
+    clf.update(0.04, [{ name: 'Victory', score: 0.9, handSide: 'left' }], neutralFace, 1, 'left');
+    const leftPeace = clf.update(
+      0.04,
+      [{ name: 'Victory', score: 0.9, handSide: 'left' }],
+      neutralFace,
+      1,
+      'left'
+    );
+    expect(leftPeace.triggeredPose).toBe('peace');
+    expect(leftPeace.triggeredHandSide).toBe('left');
+    expect(leftPeace.activeLabel).toBe('✌️ Left Peace');
+
+    // Left Thumb_Up -> flirty left
+    clf.update(0.1, [{ name: 'Victory', score: 0.9, handSide: 'left' }], neutralFace, 1, 'left');
+    clf.update(0.1, [{ name: 'Victory', score: 0.9, handSide: 'left' }], neutralFace, 1, 'left');
+    clf.update(0.04, [{ name: 'Thumb_Up', score: 0.9, handSide: 'left' }], neutralFace, 1, 'left');
+    const leftFlirty = clf.update(
+      0.04,
+      [{ name: 'Thumb_Up', score: 0.9, handSide: 'left' }],
+      neutralFace,
+      1,
+      'left'
+    );
+    expect(leftFlirty.triggeredPose).toBe('flirty');
+    expect(leftFlirty.triggeredHandSide).toBe('left');
+    expect(leftFlirty.activeLabel).toBe('👍 Left Flirty');
   });
 
   it('detects facial cues as fallback when no hand gesture is shown', () => {

@@ -1,4 +1,4 @@
-import { AvatarParameters, ExpressionId, PoseId } from '../types/avatar';
+import { AvatarParameters, ExpressionId, PoseHandSide, PoseId, PoseTextureKey } from '../types/avatar';
 import { damp } from './filters';
 
 export interface PoseMeta {
@@ -28,7 +28,7 @@ export const POSES: PoseMeta[] = [
     label: 'Flirty',
     hotkey: 'W',
     cameraCue: '👍',
-    cameraHint: 'Camera: 👍 Thumbs Up / 🤟 / 😉 Wink',
+    cameraHint: 'Camera: 👍 Thumbs Up / 🤟 (matches Left/Right hand) or 😉 Wink · Click again to swap hands',
     bodyYawBias: 0.08,
     bodyRollBias: 0.04,
     headPitchBias: -0.02,
@@ -38,7 +38,7 @@ export const POSES: PoseMeta[] = [
     label: 'Peace',
     hotkey: 'E',
     cameraCue: '✌️',
-    cameraHint: 'Camera: ✌️ Peace Sign or 😊 Big Smile',
+    cameraHint: 'Camera: ✌️ Peace Sign (matches Left/Right hand) or 😊 Smile · Click again to swap hands',
     bodyYawBias: -0.06,
     bodyRollBias: -0.03,
     headPitchBias: 0.02,
@@ -68,7 +68,7 @@ export const POSES: PoseMeta[] = [
     label: 'Wave',
     hotkey: 'Y',
     cameraCue: '✋',
-    cameraHint: 'Camera: ✋ Raise 1 hand & wave (follows hand!)',
+    cameraHint: 'Camera: ✋ Raise 1 hand & wave (matches Left/Right hand) · Click again to swap hands',
     bodyYawBias: -0.05,
     bodyRollBias: -0.03,
     headPitchBias: 0.03,
@@ -97,9 +97,23 @@ export const EXPRESSION_TO_POSE: Record<ExpressionId, PoseId> = {
   heart: 'peace',
 };
 
+export function isSidedPose(pose: PoseId): boolean {
+  return pose === 'wave' || pose === 'peace' || pose === 'flirty';
+}
+
+export function resolvePoseTextureKey(pose: PoseId, side: PoseHandSide = 'right'): PoseTextureKey {
+  if (side === 'left' && isSidedPose(pose)) {
+    return `${pose}_left` as PoseTextureKey;
+  }
+  return pose;
+}
+
 export interface PoseRenderState {
   fromPose: PoseId;
   toPose: PoseId;
+  fromKey: PoseTextureKey;
+  toKey: PoseTextureKey;
+  handSide: PoseHandSide;
   mix: number;
   poseShift: number;
   transitionGlow: number;
@@ -111,6 +125,9 @@ export interface PoseRenderState {
 export class PoseController {
   private fromPose: PoseId = 'idle';
   private toPose: PoseId = 'idle';
+  private fromKey: PoseTextureKey = 'idle';
+  private toKey: PoseTextureKey = 'idle';
+  private activeHandSide: PoseHandSide = 'right';
   private transitionProgress = 1;
   private readonly transitionDuration = 0.24;
   private mix = 1;
@@ -126,13 +143,22 @@ export class PoseController {
     return this.toPose;
   }
 
-  public setPose(next: PoseId): boolean {
-    if (next === this.toPose) {
+  public getActiveHandSide(): PoseHandSide {
+    return this.activeHandSide;
+  }
+
+  public setPose(next: PoseId, handSide: PoseHandSide = 'right'): boolean {
+    const resolvedSide: PoseHandSide = isSidedPose(next) ? handSide : 'right';
+    const nextKey = resolvePoseTextureKey(next, resolvedSide);
+    if (nextKey === this.toKey) {
       this.kineticImpulse = Math.max(this.kineticImpulse, 0.35);
       return false;
     }
     this.fromPose = this.mix >= 0.5 ? this.toPose : this.fromPose;
+    this.fromKey = this.mix >= 0.5 ? this.toKey : this.fromKey;
     this.toPose = next;
+    this.toKey = nextKey;
+    this.activeHandSide = resolvedSide;
     this.transitionProgress = 0;
     this.mix = 0;
     this.kineticImpulse = 1.0;
@@ -153,9 +179,10 @@ export class PoseController {
 
     this.kineticImpulse *= Math.exp(-7.5 * dt);
 
+    const sideSign = isSidedPose(this.toPose) && this.activeHandSide === 'left' ? -1 : 1;
     const meta = POSES.find((p) => p.id === this.toPose) ?? POSES[0];
-    this.currentYawBias = damp(this.currentYawBias, meta.bodyYawBias, 10, dt);
-    this.currentRollBias = damp(this.currentRollBias, meta.bodyRollBias, 10, dt);
+    this.currentYawBias = damp(this.currentYawBias, meta.bodyYawBias * sideSign, 10, dt);
+    this.currentRollBias = damp(this.currentRollBias, meta.bodyRollBias * sideSign, 10, dt);
     this.currentPitchBias = damp(this.currentPitchBias, meta.headPitchBias, 10, dt);
     const targetMobility = this.toPose === 'fierce' ? 0.85 : 1.0;
     this.currentBustMobility = damp(this.currentBustMobility, targetMobility, 10, dt);
@@ -170,25 +197,28 @@ export class PoseController {
       swayX = Math.sin(this.time * 4.5) * 0.22;
       params.bodyRoll += Math.sin(this.time * 4.5) * 0.018;
     } else if (this.toPose === 'wave') {
-      swayX = Math.sin(this.time * 4.2) * 0.25;
-      params.bodyRoll += Math.sin(this.time * 4.2) * 0.022;
+      swayX = Math.sin(this.time * 4.2) * 0.25 * sideSign;
+      params.bodyRoll += Math.sin(this.time * 4.2) * 0.022 * sideSign;
     } else if (this.toPose === 'flirty') {
-      swayX = Math.sin(this.time * 1.9) * 0.32;
-      params.bodyRoll += Math.sin(this.time * 1.9) * 0.018;
+      swayX = Math.sin(this.time * 1.9) * 0.32 * sideSign;
+      params.bodyRoll += Math.sin(this.time * 1.9) * 0.018 * sideSign;
     } else if (this.toPose === 'shy') {
       swayX = Math.sin(this.time * 2.2) * 0.14;
     } else if (this.toPose === 'peace') {
-      swayX = Math.sin(this.time * 2.8) * 0.22;
+      swayX = Math.sin(this.time * 2.8) * 0.22 * sideSign;
     }
 
     const activeCurve = Math.sin(this.transitionProgress * Math.PI);
-    const poseShift = activeCurve * 0.009;
+    const poseShift = activeCurve * 0.009 * sideSign;
     const transitionGlow = activeCurve * 0.85;
     const dipY = -activeCurve * 0.012 - this.kineticImpulse * 0.004;
 
     return {
       fromPose: this.fromPose,
       toPose: this.toPose,
+      fromKey: this.fromKey,
+      toKey: this.toKey,
+      handSide: this.activeHandSide,
       mix: this.mix,
       poseShift,
       transitionGlow,

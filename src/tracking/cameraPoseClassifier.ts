@@ -1,10 +1,12 @@
-import { PoseId } from '../types/avatar';
+import { PoseHandSide, PoseId } from '../types/avatar';
+import { isSidedPose } from '../engine/poseController';
 
 export type CameraPoseSource = 'gesture' | 'face' | 'none';
 
 export interface CameraGestureInput {
   name: string;
   score: number;
+  handSide?: PoseHandSide;
 }
 
 export interface CameraFaceCueInput {
@@ -19,7 +21,9 @@ export interface CameraFaceCueInput {
 
 export interface CameraPoseStepResult {
   triggeredPose: PoseId | null;
+  triggeredHandSide: PoseHandSide;
   activePose: PoseId | null;
+  activeHandSide: PoseHandSide;
   candidateLabel: string;
   activeLabel: string;
   source: CameraPoseSource;
@@ -27,6 +31,7 @@ export interface CameraPoseStepResult {
 
 interface PoseCueMatch {
   pose: PoseId;
+  handSide: PoseHandSide;
   label: string;
   source: Exclude<CameraPoseSource, 'none'>;
 }
@@ -38,6 +43,20 @@ const ACTIVE_LOCK_SEC = 0.20;
 const MANUAL_GRACE_SEC = 1.2;
 const GESTURE_RETURN_SEC = 0.65;
 const FACE_RETURN_SEC = 1.4;
+
+function formatSidedGestureLabel(pose: PoseId, fallbackLabel: string, side: PoseHandSide): string {
+  const tag = side === 'left' ? 'Left' : 'Right';
+  switch (pose) {
+    case 'wave':
+      return `✋ ${tag} Wave`;
+    case 'peace':
+      return `✌️ ${tag} Peace`;
+    case 'flirty':
+      return `👍 ${tag} Flirty`;
+    default:
+      return fallbackLabel;
+  }
+}
 
 export function mapGestureToPose(name: string, score: number): { pose: PoseId; label: string } | null {
   if (!Number.isFinite(score) || score < MIN_GESTURE_SCORE || !name || name === 'None') {
@@ -89,11 +108,13 @@ export function mapFaceCueToPose(face: CameraFaceCueInput): { pose: PoseId; labe
 
 export class CameraPoseClassifier {
   private candidatePose: PoseId | null = null;
+  private candidateHandSide: PoseHandSide = 'right';
   private candidateSource: CameraPoseSource = 'none';
   private candidateLabel = '';
   private candidateHold = 0;
 
   private cameraDrivenPose: PoseId | null = null;
+  private cameraDrivenHandSide: PoseHandSide = 'right';
   private activeLabel = '';
   private activeSource: CameraPoseSource = 'none';
   private lockRemaining = 0;
@@ -101,10 +122,12 @@ export class CameraPoseClassifier {
 
   public reset(): void {
     this.candidatePose = null;
+    this.candidateHandSide = 'right';
     this.candidateSource = 'none';
     this.candidateLabel = '';
     this.candidateHold = 0;
     this.cameraDrivenPose = null;
+    this.cameraDrivenHandSide = 'right';
     this.activeLabel = '';
     this.activeSource = 'none';
     this.lockRemaining = 0;
@@ -113,9 +136,11 @@ export class CameraPoseClassifier {
 
   public notifyManualPose(): void {
     this.cameraDrivenPose = null;
+    this.cameraDrivenHandSide = 'right';
     this.activeLabel = '';
     this.activeSource = 'none';
     this.candidatePose = null;
+    this.candidateHandSide = 'right';
     this.candidateSource = 'none';
     this.candidateLabel = '';
     this.candidateHold = 0;
@@ -126,35 +151,55 @@ export class CameraPoseClassifier {
   private pickBestMatch(
     gestures: CameraGestureInput[],
     face: CameraFaceCueInput,
-    raisedHandCount: number
+    raisedHandCount: number,
+    primaryHandSide: PoseHandSide
   ): PoseCueMatch | null {
     const hasBlockingFistOrDown = gestures.some(
       (g) => g.score >= MIN_GESTURE_SCORE && (g.name === 'Closed_Fist' || g.name === 'Thumb_Down')
     );
 
     if (raisedHandCount >= 2 && !hasBlockingFistOrDown) {
-      return { pose: 'cheer', label: '🙌 Both Up', source: 'gesture' };
+      return { pose: 'cheer', handSide: 'right', label: '🙌 Both Up', source: 'gesture' };
     }
 
-    let bestGesture: { pose: PoseId; label: string; score: number } | null = null;
+    let bestGesture: { pose: PoseId; label: string; score: number; handSide: PoseHandSide } | null = null;
     for (const g of gestures) {
       const mapped = mapGestureToPose(g.name, g.score);
       if (mapped && (!bestGesture || g.score > bestGesture.score)) {
-        bestGesture = { ...mapped, score: g.score };
+        bestGesture = {
+          ...mapped,
+          score: g.score,
+          handSide: g.handSide ?? primaryHandSide,
+        };
       }
     }
     if (bestGesture) {
-      return { pose: bestGesture.pose, label: bestGesture.label, source: 'gesture' };
+      const effectiveSide: PoseHandSide = isSidedPose(bestGesture.pose)
+        ? bestGesture.handSide
+        : 'right';
+      return {
+        pose: bestGesture.pose,
+        handSide: effectiveSide,
+        label: isSidedPose(bestGesture.pose)
+          ? formatSidedGestureLabel(bestGesture.pose, bestGesture.label, effectiveSide)
+          : bestGesture.label,
+        source: 'gesture',
+      };
     }
 
-    // Motion-blur resilient fallback: a raised moving hand whose gesture briefly reads 'None' keeps waving!
+    // Motion-blur resilient fallback: a raised moving hand whose gesture briefly reads 'None' keeps waving on its side
     if (raisedHandCount === 1) {
-      return { pose: 'wave', label: '✋ Wave', source: 'gesture' };
+      return {
+        pose: 'wave',
+        handSide: primaryHandSide,
+        label: formatSidedGestureLabel('wave', '✋ Wave', primaryHandSide),
+        source: 'gesture',
+      };
     }
 
     const faceMatch = mapFaceCueToPose(face);
     if (faceMatch) {
-      return { pose: faceMatch.pose, label: faceMatch.label, source: 'face' };
+      return { pose: faceMatch.pose, handSide: 'right', label: faceMatch.label, source: 'face' };
     }
     return null;
   }
@@ -163,16 +208,19 @@ export class CameraPoseClassifier {
     dt: number,
     gestures: CameraGestureInput[],
     face: CameraFaceCueInput,
-    raisedHandCount = 0
+    raisedHandCount = 0,
+    primaryHandSide: PoseHandSide = 'right'
   ): CameraPoseStepResult {
     const safeDt = Math.max(0, Math.min(0.1, Number.isFinite(dt) ? dt : 0));
     this.lockRemaining = Math.max(0, this.lockRemaining - safeDt);
 
-    const match = this.pickBestMatch(gestures, face, raisedHandCount);
+    const match = this.pickBestMatch(gestures, face, raisedHandCount, primaryHandSide);
     let triggeredPose: PoseId | null = null;
+    let triggeredHandSide: PoseHandSide = this.cameraDrivenHandSide;
 
     if (!match) {
       this.candidatePose = null;
+      this.candidateHandSide = 'right';
       this.candidateSource = 'none';
       this.candidateLabel = '';
       this.candidateHold = 0;
@@ -183,10 +231,12 @@ export class CameraPoseClassifier {
           this.activeSource === 'gesture' ? GESTURE_RETURN_SEC : FACE_RETURN_SEC;
         if (this.neutralElapsed >= returnDelay) {
           this.cameraDrivenPose = null;
+          this.cameraDrivenHandSide = 'right';
           this.activeLabel = '';
           this.activeSource = 'none';
           this.neutralElapsed = 0;
           triggeredPose = 'idle';
+          triggeredHandSide = 'right';
         }
       } else {
         this.neutralElapsed = 0;
@@ -194,7 +244,9 @@ export class CameraPoseClassifier {
 
       return {
         triggeredPose,
+        triggeredHandSide,
         activePose: this.cameraDrivenPose,
+        activeHandSide: this.cameraDrivenHandSide,
         candidateLabel: this.candidateLabel,
         activeLabel: this.activeLabel,
         source: this.activeSource,
@@ -203,8 +255,9 @@ export class CameraPoseClassifier {
 
     this.neutralElapsed = 0;
 
-    if (match.pose === this.cameraDrivenPose) {
+    if (match.pose === this.cameraDrivenPose && match.handSide === this.cameraDrivenHandSide) {
       this.candidatePose = match.pose;
+      this.candidateHandSide = match.handSide;
       this.candidateSource = match.source;
       this.candidateLabel = match.label;
       this.activeLabel = match.label;
@@ -213,18 +266,25 @@ export class CameraPoseClassifier {
 
       return {
         triggeredPose: null,
+        triggeredHandSide: this.cameraDrivenHandSide,
         activePose: this.cameraDrivenPose,
+        activeHandSide: this.cameraDrivenHandSide,
         candidateLabel: this.candidateLabel,
         activeLabel: this.activeLabel,
         source: this.activeSource,
       };
     }
 
-    if (this.candidatePose === match.pose && this.candidateSource === match.source) {
+    if (
+      this.candidatePose === match.pose &&
+      this.candidateHandSide === match.handSide &&
+      this.candidateSource === match.source
+    ) {
       this.candidateHold += safeDt;
       this.candidateLabel = match.label;
     } else {
       this.candidatePose = match.pose;
+      this.candidateHandSide = match.handSide;
       this.candidateSource = match.source;
       this.candidateLabel = match.label;
       this.candidateHold = safeDt;
@@ -233,16 +293,20 @@ export class CameraPoseClassifier {
     const requiredHold = match.source === 'gesture' ? GESTURE_HOLD_SEC : FACE_HOLD_SEC;
     if (this.candidateHold >= requiredHold && this.lockRemaining <= 0) {
       this.cameraDrivenPose = match.pose;
+      this.cameraDrivenHandSide = match.handSide;
       this.activeLabel = match.label;
       this.activeSource = match.source;
       this.lockRemaining = ACTIVE_LOCK_SEC;
       this.candidateHold = 0;
       triggeredPose = match.pose;
+      triggeredHandSide = match.handSide;
     }
 
     return {
       triggeredPose,
+      triggeredHandSide,
       activePose: this.cameraDrivenPose,
+      activeHandSide: this.cameraDrivenHandSide,
       candidateLabel: this.candidateLabel,
       activeLabel: this.activeLabel,
       source: match.source,
