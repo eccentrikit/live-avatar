@@ -1,4 +1,4 @@
-import { Sparkles } from 'lucide-react';
+import { ArrowUp, Sparkles, Zap } from 'lucide-react';
 import { PoseId } from '../types/avatar';
 import { POSES } from '../engine/poseController';
 
@@ -8,6 +8,8 @@ interface PoseDockProps {
   cameraPoseActive: boolean;
   onSelectPose: (id: PoseId) => void;
   onToggleAutoPose: () => void;
+  onTriggerBounce: () => void;
+  onTriggerJump: () => void;
 }
 
 export function PoseDock({
@@ -16,6 +18,8 @@ export function PoseDock({
   cameraPoseActive,
   onSelectPose,
   onToggleAutoPose,
+  onTriggerBounce,
+  onTriggerJump,
 }: PoseDockProps) {
   return (
     <div className="pose-dock" aria-label="Avatar poses and emotes">
@@ -51,6 +55,28 @@ export function PoseDock({
           )}
         </button>
       ))}
+
+      <span className="dock-divider" />
+
+      <button
+        type="button"
+        className="pose-action-btn"
+        onClick={onTriggerBounce}
+        title="Bounce (Space)"
+      >
+        <Zap size={12} />
+        <span>Bounce</span>
+      </button>
+
+      <button
+        type="button"
+        className="pose-action-btn"
+        onClick={onTriggerJump}
+        title="Jump (J)"
+      >
+        <ArrowUp size={12} />
+        <span>Jump</span>
+      </button>
     </div>
   );
 }

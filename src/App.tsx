@@ -19,7 +19,6 @@ import { IdleController } from './engine/idleController';
 import { AudioLipSync, VowelId } from './tracking/audioLipSync';
 import { CameraDeviceInfo, CameraPoseTelemetry, FaceTracker } from './tracking/faceTracker';
 import { MouseGazeTracker } from './tracking/mouseGaze';
-import { ExcitementMeter } from './ui/ExcitementMeter';
 import { ExpressionDock } from './ui/ExpressionDock';
 import { PoseDock } from './ui/PoseDock';
 import { StudioDrawer } from './ui/StudioDrawer';
@@ -84,8 +83,6 @@ export function App() {
 
   const [mouseGazeEnabled, setMouseGazeEnabled] = useState(true);
   const [demoTalk, setDemoTalk] = useState(false);
-  const [baseExcitement, setBaseExcitement] = useState(0.25);
-  const [liveExcitement, setLiveExcitement] = useState(0.25);
   const [touchRipples, setTouchRipples] = useState<Array<{ id: number; x: number; y: number; label: string }>>([]);
   const nextRippleIdRef = useRef(1);
 
@@ -96,10 +93,6 @@ export function App() {
     autoPose: DEFAULT_ACCESSORIES.autoPose,
     cameraPose: true,
   });
-  const baseExcitementRef = useRef(0.25);
-  const dynamicExcitementRef = useRef(0);
-  const prevMotionRef = useRef({ yaw: 0, pitch: 0, hx: 0, hy: 0, sx: 0, sy: 0 });
-  const lastExciteSyncRef = useRef(0);
   const touchHandlerRef = useRef<(ev: AvatarTouchEvent) => void>(() => {});
 
   useEffect(() => {
@@ -125,10 +118,6 @@ export function App() {
   }, [cameraPoseEnabled]);
 
   useEffect(() => {
-    baseExcitementRef.current = baseExcitement;
-  }, [baseExcitement]);
-
-  useEffect(() => {
     faceTrackerRef.current.setPreviewCanvas(previewCanvasRef.current);
   }, [drawerOpen]);
 
@@ -151,8 +140,7 @@ export function App() {
         if (autoPose && liveFlagsRef.current.cameraPose) {
           setActivePose(autoPose);
           sceneRef.current?.setPose(autoPose);
-          if (autoPose === 'wave' || autoPose === 'peace') {
-            dynamicExcitementRef.current = Math.min(1, dynamicExcitementRef.current + 0.18);
+          if (autoPose === 'wave' || autoPose === 'peace' || autoPose === 'cheer') {
             sceneRef.current?.triggerBounce(0.65);
           }
         }
@@ -161,39 +149,7 @@ export function App() {
       const micSpeaking = micOn ? mic.update(dt, params) : false;
       mouseGazeRef.current.update(dt, params, webcamOn);
 
-      // Decay dynamic excitement spike and build organically from voice, head motion & stage movement
-      dynamicExcitementRef.current *= Math.exp(-0.52 * dt);
-      const motionDelta =
-        Math.abs(params.headYaw - prevMotionRef.current.yaw) +
-        Math.abs(params.headPitch - prevMotionRef.current.pitch) +
-        Math.abs(params.headX - prevMotionRef.current.hx) +
-        Math.abs(params.headY - prevMotionRef.current.hy) +
-        (Math.abs(params.stageX - prevMotionRef.current.sx) +
-          Math.abs(params.stageY - prevMotionRef.current.sy)) *
-          0.65;
-      prevMotionRef.current.yaw = params.headYaw;
-      prevMotionRef.current.pitch = params.headPitch;
-      prevMotionRef.current.hx = params.headX;
-      prevMotionRef.current.hy = params.headY;
-      prevMotionRef.current.sx = params.stageX;
-      prevMotionRef.current.sy = params.stageY;
-
-      const landImpact = sceneRef.current?.consumeLandingImpact() ?? 0;
-      const motionBoost = motionDelta > 0.008 ? (motionDelta - 0.008) * 1.4 : 0;
-      const voiceBoost = params.audioLevel * 0.22 * dt;
-      dynamicExcitementRef.current = Math.min(
-        1,
-        dynamicExcitementRef.current + motionBoost + voiceBoost + landImpact * 0.18
-      );
-
-      const excitement = Math.min(1, baseExcitementRef.current + dynamicExcitementRef.current);
-      params.excitement = excitement;
-
-      const now = performance.now();
-      if (!liveFlagsRef.current.obsClean && now - lastExciteSyncRef.current >= 66) {
-        lastExciteSyncRef.current = now;
-        setLiveExcitement(excitement);
-      }
+      sceneRef.current?.consumeLandingImpact();
 
       idleCtrlRef.current.update(dt, params, {
         webcamActive: webcamOn,
@@ -251,14 +207,10 @@ export function App() {
   }, [webcamActive, drawerOpen, cameraPoseEnabled]);
 
   const handleTriggerBounce = useCallback(() => {
-    dynamicExcitementRef.current = Math.min(1, dynamicExcitementRef.current + 0.3);
-    setLiveExcitement(Math.min(1, baseExcitementRef.current + dynamicExcitementRef.current));
     sceneRef.current?.triggerBounce(1.15);
   }, []);
 
   const handleTriggerJump = useCallback(() => {
-    dynamicExcitementRef.current = Math.min(1, dynamicExcitementRef.current + 0.22);
-    setLiveExcitement(Math.min(1, baseExcitementRef.current + dynamicExcitementRef.current));
     sceneRef.current?.triggerJump(1.0);
   }, []);
 
@@ -280,28 +232,17 @@ export function App() {
         handleTriggerBounce();
         spawnTouchRipple(ev.clientX, ev.clientY, 'Bounce!');
       } else {
-        dynamicExcitementRef.current = Math.min(1, dynamicExcitementRef.current + 0.14);
-        setLiveExcitement(Math.min(1, baseExcitementRef.current + dynamicExcitementRef.current));
         sceneRef.current?.triggerBounce(0.75);
         spawnTouchRipple(ev.clientX, ev.clientY, 'Pat!');
       }
     };
   }, [handleTriggerBounce, handleTriggerJump, spawnTouchRipple]);
 
-  const handleChangeBaseExcitement = useCallback((value: number) => {
-    const clamped = Math.max(0, Math.min(1, value));
-    baseExcitementRef.current = clamped;
-    setBaseExcitement(clamped);
-    setLiveExcitement(Math.min(1, clamped + dynamicExcitementRef.current));
-  }, []);
-
   const handleSelectPose = useCallback((id: PoseId) => {
     faceTrackerRef.current.notifyManualPose();
     setActivePose(id);
     sceneRef.current?.setPose(id);
-    if (id === 'wave') {
-      dynamicExcitementRef.current = Math.min(1, dynamicExcitementRef.current + 0.22);
-      setLiveExcitement(Math.min(1, baseExcitementRef.current + dynamicExcitementRef.current));
+    if (id === 'wave' || id === 'cheer') {
       sceneRef.current?.triggerBounce(0.75);
     }
   }, []);
@@ -545,14 +486,6 @@ export function App() {
             />
           )}
 
-          <ExcitementMeter
-            liveExcitement={liveExcitement}
-            baseExcitement={baseExcitement}
-            onChangeBaseExcitement={handleChangeBaseExcitement}
-            onTriggerBounce={handleTriggerBounce}
-            onTriggerJump={handleTriggerJump}
-          />
-
           <div className="bottom-docks">
             <PoseDock
               activePose={activePose}
@@ -560,6 +493,8 @@ export function App() {
               cameraPoseActive={webcamActive && cameraPoseEnabled}
               onSelectPose={handleSelectPose}
               onToggleAutoPose={() => handleUpdateAccessories({ autoPose: !accessories.autoPose })}
+              onTriggerBounce={handleTriggerBounce}
+              onTriggerJump={handleTriggerJump}
             />
 
             <ExpressionDock
