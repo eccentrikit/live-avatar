@@ -25,7 +25,17 @@ export interface BodyMotionOutput {
   jumpSide: number;
   jumpHeadPitch: number;
   jumpHeadRoll: number;
+  pelvisDropRatio: number;
+  leftHipAngle: number;
+  leftKneeAngle: number;
+  leftAnkleAngle: number;
+  rightHipAngle: number;
+  rightKneeAngle: number;
+  rightAnkleAngle: number;
 }
+
+const L1_RATIO = 0.425;
+const L2_RATIO = 0.575;
 
 /**
  * Pure kinetic stage-motion, articulated 4-phase zero-squish jump arc, and lean-in controller.
@@ -56,6 +66,14 @@ export class BodyMotionController {
   private jumpHeadPitch = 0;
   private jumpHeadRoll = 0;
 
+  private pelvisDropRatio = 0;
+  private leftHipAngle = 0;
+  private leftKneeAngle = 0;
+  private leftAnkleAngle = 0;
+  private rightHipAngle = 0;
+  private rightKneeAngle = 0;
+  private rightAnkleAngle = 0;
+
   private prevStageY = 0;
   private hasPrevStageY = false;
 
@@ -79,9 +97,9 @@ export class BodyMotionController {
     this.phase = 'airborne';
     this.anticipationTimer = 0;
     this.jumpVelY = THREE.MathUtils.clamp(
-      5.1 * safeIntensity * Math.sqrt(this.range),
-      3.6,
-      6.8
+      3.45 * safeIntensity * Math.sqrt(this.range),
+      2.8,
+      4.3
     );
     this.hairFloat = -0.55;
     this.jumpCooldown = Math.max(this.jumpCooldown, 0.28);
@@ -100,7 +118,7 @@ export class BodyMotionController {
     this.jumpSide = -this.jumpSide;
     this.pendingJumpIntensity = safeIntensity;
     this.phase = 'anticipation';
-    this.anticipationTimer = 0.085;
+    this.anticipationTimer = 0.095;
     this.jumpCooldown = Math.max(this.jumpCooldown, 0.25);
   }
 
@@ -152,14 +170,13 @@ export class BodyMotionController {
     let landedIntensity = 0;
     let targetAnticipationBend = 0;
     let targetAirPhase = 0;
-    let targetArmLift = 0;
     let targetHairFloat = 0;
     let targetHeadPitch = 0;
     let targetHeadRoll = 0;
 
     if (this.phase === 'anticipation') {
       this.anticipationTimer -= dt;
-      targetAnticipationBend = 0.65;
+      targetAnticipationBend = 0.72;
       targetHeadPitch = -0.08;
       if (this.anticipationTimer <= 0) {
         this.launchNow(this.pendingJumpIntensity);
@@ -167,12 +184,11 @@ export class BodyMotionController {
     }
 
     if (this.phase === 'airborne') {
-      this.jumpVelY -= 16.2 * dt;
+      this.jumpVelY -= 13.6 * dt;
       this.jumpY += this.jumpVelY * dt;
 
       if (this.jumpY > 0) {
         targetAirPhase = THREE.MathUtils.clamp(this.jumpY * 1.9, 0, 1);
-        targetArmLift = THREE.MathUtils.clamp(0.45 + this.jumpY * 1.4, 0, 1);
         targetHairFloat = THREE.MathUtils.clamp(-this.jumpVelY * 0.16 + 0.38, -0.75, 1.0);
         targetHeadPitch = THREE.MathUtils.clamp(this.jumpVelY * 0.024, -0.06, 0.14);
         targetHeadRoll = this.jumpSide * 0.1 * targetAirPhase;
@@ -181,7 +197,7 @@ export class BodyMotionController {
         this.jumpY = 0;
         this.jumpVelY = 0;
         this.phase = 'grounded';
-        landedIntensity = THREE.MathUtils.clamp(Math.abs(impactVel) / 5.0, 0.5, 1.35);
+        landedIntensity = THREE.MathUtils.clamp(Math.abs(impactVel) / 3.6, 0.5, 1.35);
         this.landingPulse = 1.0;
         this.landingBendVel = THREE.MathUtils.clamp(
           this.landingBendVel + landedIntensity * 6.5,
@@ -222,10 +238,94 @@ export class BodyMotionController {
     );
 
     this.airPhase = damp(this.airPhase, targetAirPhase, this.phase === 'airborne' ? 16 : 18, dt);
-    this.armLift = damp(this.armLift, targetArmLift, this.phase === 'airborne' ? 16 : 12, dt);
+    this.armLift = 0;
     this.hairFloat = damp(this.hairFloat, targetHairFloat, 11, dt);
     this.jumpHeadPitch = damp(this.jumpHeadPitch, targetHeadPitch, 14, dt);
     this.jumpHeadRoll = damp(this.jumpHeadRoll, targetHeadRoll, 12, dt);
+
+    // 4b. 3-bone articulated leg joint kinematics (2-bone floor-locked IK crouch + airborne idol heel-kick)
+    let targetPelvisDropRatio = 0;
+    let targetLeftHip = 0;
+    let targetLeftKnee = 0;
+    let targetLeftAnkle = 0;
+    let targetRightHip = 0;
+    let targetRightKnee = 0;
+    let targetRightAnkle = 0;
+
+    if (this.phase === 'airborne' && this.jumpY > 0) {
+      const apexFactor =
+        THREE.MathUtils.clamp(this.jumpY * 3.1, 0, 1) *
+        THREE.MathUtils.clamp(1.0 - Math.max(0, -this.jumpVelY - 1.5) * 0.35, 0, 1);
+      const launchFactor = THREE.MathUtils.clamp((this.jumpVelY - 1.2) / 2.5, 0, 1);
+
+      if (this.jumpSide > 0) {
+        targetRightHip = 0.16 * apexFactor;
+        targetRightKnee = 0.48 * apexFactor;
+        targetRightAnkle = 0.18 * apexFactor + 0.14 * launchFactor;
+        targetLeftHip = -0.1 * apexFactor;
+        targetLeftKnee = -0.3 * apexFactor;
+        targetLeftAnkle = -(0.14 * apexFactor + 0.14 * launchFactor);
+      } else {
+        targetLeftHip = -0.16 * apexFactor;
+        targetLeftKnee = -0.48 * apexFactor;
+        targetLeftAnkle = -(0.18 * apexFactor + 0.14 * launchFactor);
+        targetRightHip = 0.1 * apexFactor;
+        targetRightKnee = 0.3 * apexFactor;
+        targetRightAnkle = 0.14 * apexFactor + 0.14 * launchFactor;
+      }
+    } else {
+      const theta1 = this.kneeBend * 0.42;
+      const theta2 = Math.asin(
+        THREE.MathUtils.clamp((L1_RATIO / L2_RATIO) * Math.sin(theta1), -0.92, 0.92)
+      );
+      targetPelvisDropRatio = -(
+        L1_RATIO * (1 - Math.cos(theta1)) +
+        L2_RATIO * (1 - Math.cos(theta2))
+      );
+      targetLeftHip = -theta1;
+      targetLeftKnee = theta1 + theta2;
+      targetLeftAnkle = -theta2;
+      targetRightHip = theta1;
+      targetRightKnee = -(theta1 + theta2);
+      targetRightAnkle = theta2;
+    }
+
+    const legDamp = this.phase === 'airborne' ? 16 : 20;
+    this.pelvisDropRatio = THREE.MathUtils.clamp(
+      damp(this.pelvisDropRatio, targetPelvisDropRatio, legDamp, dt),
+      -0.25,
+      0.05
+    );
+    this.leftHipAngle = THREE.MathUtils.clamp(
+      damp(this.leftHipAngle, targetLeftHip, legDamp, dt),
+      -1.2,
+      1.2
+    );
+    this.leftKneeAngle = THREE.MathUtils.clamp(
+      damp(this.leftKneeAngle, targetLeftKnee, legDamp, dt),
+      -1.5,
+      1.5
+    );
+    this.leftAnkleAngle = THREE.MathUtils.clamp(
+      damp(this.leftAnkleAngle, targetLeftAnkle, legDamp, dt),
+      -1.0,
+      1.0
+    );
+    this.rightHipAngle = THREE.MathUtils.clamp(
+      damp(this.rightHipAngle, targetRightHip, legDamp, dt),
+      -1.2,
+      1.2
+    );
+    this.rightKneeAngle = THREE.MathUtils.clamp(
+      damp(this.rightKneeAngle, targetRightKnee, legDamp, dt),
+      -1.5,
+      1.5
+    );
+    this.rightAnkleAngle = THREE.MathUtils.clamp(
+      damp(this.rightAnkleAngle, targetRightAnkle, legDamp, dt),
+      -1.0,
+      1.0
+    );
 
     // 5. Horizontal stage strafing + inertial banking + playful hop tilt
     const targetX = this.enabled
@@ -280,6 +380,13 @@ export class BodyMotionController {
       jumpSide: this.jumpSide,
       jumpHeadPitch: this.jumpHeadPitch,
       jumpHeadRoll: this.jumpHeadRoll,
+      pelvisDropRatio: this.pelvisDropRatio,
+      leftHipAngle: this.leftHipAngle,
+      leftKneeAngle: this.leftKneeAngle,
+      leftAnkleAngle: this.leftAnkleAngle,
+      rightHipAngle: this.rightHipAngle,
+      rightKneeAngle: this.rightKneeAngle,
+      rightAnkleAngle: this.rightAnkleAngle,
     };
   }
 }

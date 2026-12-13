@@ -79,17 +79,28 @@ const CONTINUOUS_DEFORM_GLSL = /* glsl */ `
   uniform sampler2D uChestMapA;
   uniform sampler2D uChestMapB;
   uniform float uPoseMix;
-  uniform float uJumpKneeBend;
-  uniform float uJumpAir;
-  uniform float uJumpArmLift;
+  uniform float uPelvisDropY;
+  uniform vec3 uLegAnglesL;
+  uniform vec3 uLegAnglesR;
+  uniform vec2 uHipLWorld;
+  uniform vec2 uHipRWorld;
+  uniform vec2 uKneeLWorld;
+  uniform vec2 uKneeRWorld;
+  uniform vec2 uAnkleLWorld;
+  uniform vec2 uAnkleRWorld;
   uniform float uJumpHairFloat;
-  uniform float uJumpSide;
   uniform float uWaveActiveL;
   uniform float uWaveActiveR;
   uniform vec2 uWaveLeft;
   uniform vec2 uWaveRight;
 
-  vec3 deformContinuous25D(vec3 pos, vec2 uv) {
+  vec2 rot2(vec2 p, float a) {
+    float c = cos(a);
+    float s = sin(a);
+    return vec2(p.x * c - p.y * s, p.x * s + p.y * c);
+  }
+
+  vec3 deformContinuous25D(vec3 pos, vec2 uv, float legSide) {
     vec2 fs = vec2(uFaceScale, uFaceScale * 0.72);
 
     // 1. Continuous smooth weights across full-body legs/hips, torso, and neck
@@ -150,36 +161,13 @@ const CONTINUOUS_DEFORM_GLSL = /* glsl */ `
     du += hairZone * uHairSpringX * 0.014 * fs.x;
     dv += hairZone * uHairSpringY * 0.009 * fs.y;
 
-    // 8. Coherent torso bounce + articulated zero-squish jump motion + chest weight deformation
+    // 8. Coherent torso bounce + chest weight + inner hair lock float (zero shoulder/arm squishing)
     dv += uTorsoBounce * 0.0085 * footAnchor * smoothstep(uHipPivot.y - 0.14, uNeckPivot.y, uv.y);
 
-    // 8a. Articulated knee-bend (anticipation, crouch, landing absorption) keeps head & chest proportions crisp
-    if (uJumpKneeBend > 0.001) {
-      float upperW = smoothstep(0.24, uHipPivot.y + 0.04, uv.y);
-      dv -= uJumpKneeBend * 0.042 * upperW;
-      float kneeZone = exp(-pow((uv.y - 0.24) / 0.09, 2.0));
-      du += sign(uv.x - 0.5) * kneeZone * uJumpKneeBend * 0.011;
-    }
-
-    // 8b. Airborne leg tuck, outer sleeve/jacket flare, and billowing hair float
-    if (uJumpAir > 0.001) {
-      float shinMask = 1.0 - smoothstep(0.08, 0.36, uv.y);
-      float kneeTuck = exp(-pow((uv.y - 0.22) / 0.11, 2.0));
-      dv += uJumpAir * (0.038 * shinMask + 0.014 * kneeTuck);
-      du += uJumpAir * uJumpSide * 0.018 * shinMask + sign(uv.x - 0.5) * kneeTuck * uJumpAir * 0.008;
-    }
-
-    if (uJumpArmLift > 0.001) {
-      float armSide = smoothstep(0.11, 0.21, abs(uv.x - 0.5));
-      float armVert = smoothstep(uHipPivot.y - 0.06, uHipPivot.y + 0.08, uv.y) *
-        (1.0 - smoothstep(uNeckPivot.y - 0.03, uNeckPivot.y + 0.04, uv.y));
-      dv += uJumpArmLift * 0.032 * armSide * armVert;
-      du += sign(uv.x - 0.5) * uJumpArmLift * 0.024 * armSide * armVert;
-    }
-
     if (abs(uJumpHairFloat) > 0.001) {
-      du += sign(uv.x - uNeckPivot.x) * hairZone * max(0.0, uJumpHairFloat) * 0.018 * fs.x;
-      dv += hairZone * uJumpHairFloat * 0.022 * fs.y;
+      float hairLockMask = hairZone * (1.0 - smoothstep(0.18, 0.23, abs(uv.x - 0.5)));
+      du += sign(uv.x - uNeckPivot.x) * hairLockMask * max(0.0, uJumpHairFloat) * 0.015 * fs.x;
+      dv += hairLockMask * uJumpHairFloat * 0.020 * fs.y;
     }
 
     // 8c. Live dual-hand forearm/palm wave following around wrist cuffs (aspect-correct rigid pendulum)
@@ -237,6 +225,29 @@ const CONTINUOUS_DEFORM_GLSL = /* glsl */ `
     }
 
     pos.xy += vec2(du, dv) * uPlaneSize;
+
+    // 9. True 3-bone hierarchical Left/Right leg articulation (Hip -> Knee -> Ankle) on split-leg mesh
+    float handGuard = 1.0 - smoothstep(0.21, 0.25, abs(uv.x - 0.5)) * smoothstep(0.30, 0.36, uv.y);
+    float wLeg = (1.0 - smoothstep(0.325, 0.368, uv.y)) * handGuard;
+    if (wLeg <= 0.0001) {
+      pos.y += uPelvisDropY;
+    } else {
+      float wShin = (1.0 - smoothstep(0.215, 0.275, uv.y)) * handGuard;
+      float wFoot = (1.0 - smoothstep(0.095, 0.145, uv.y)) * handGuard;
+      bool isRight = legSide > 0.0;
+      vec2 H = isRight ? uHipRWorld : uHipLWorld;
+      vec2 K = isRight ? uKneeRWorld : uKneeLWorld;
+      vec2 A = isRight ? uAnkleRWorld : uAnkleLWorld;
+      vec3 ang = isRight ? uLegAnglesR : uLegAnglesL;
+
+      vec2 H_p = H + vec2(0.0, uPelvisDropY);
+      vec2 p1 = H_p + rot2(pos.xy - H, ang.x * wLeg);
+      vec2 K_p = H_p + rot2(K - H, ang.x);
+      vec2 p2 = K_p + rot2(p1 - K_p, ang.y * wShin);
+      vec2 A_p = K_p + rot2(A - K, ang.x + ang.y);
+      pos.xy = A_p + rot2(p2 - A_p, ang.z * wFoot);
+    }
+
     return pos;
   }
 `;
@@ -274,12 +285,13 @@ const RECOLOR_CORE_GLSL = /* glsl */ `
 `;
 
 const CONTINUOUS_VERTEX = /* glsl */ `
+  attribute float aLegSide;
   varying vec2 vUv;
   ${CONTINUOUS_DEFORM_GLSL}
 
   void main() {
     vUv = uv;
-    vec3 pos = deformContinuous25D(position, uv);
+    vec3 pos = deformContinuous25D(position, uv, aLegSide);
     gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
   }
 `;
@@ -463,6 +475,77 @@ export interface AvatarTouchHit {
   v: number;
 }
 
+/**
+ * Builds a single split-leg ArtMesh divided cleanly at `splitU` (`0.496`) with zero triangles
+ * bridging across the inner leg gap, allowing independent 3-bone Left/Right leg articulation
+ * while remaining seamless across the upper body and skirt.
+ */
+function buildSplitLegPlaneGeometry(
+  planeW: number,
+  planeH: number,
+  colsPerSide = 48,
+  rows = 192,
+  splitU = 0.496
+): THREE.BufferGeometry {
+  const colsHalf = colsPerSide + 1;
+  const rowsCount = rows + 1;
+  const vertsPerHalf = colsHalf * rowsCount;
+  const totalVerts = vertsPerHalf * 2;
+
+  const positions = new Float32Array(totalVerts * 3);
+  const normals = new Float32Array(totalVerts * 3);
+  const uvs = new Float32Array(totalVerts * 2);
+  const legSides = new Float32Array(totalVerts);
+  const indices: number[] = [];
+
+  const halves: Array<{ uStart: number; uEnd: number; side: number; baseVertex: number }> = [
+    { uStart: 0, uEnd: splitU, side: -1, baseVertex: 0 },
+    { uStart: splitU, uEnd: 1, side: 1, baseVertex: vertsPerHalf },
+  ];
+
+  for (const half of halves) {
+    for (let r = 0; r <= rows; r++) {
+      const v = r / rows;
+      for (let c = 0; c <= colsPerSide; c++) {
+        const u = half.uStart + ((half.uEnd - half.uStart) * c) / colsPerSide;
+        const idx = half.baseVertex + r * colsHalf + c;
+        const pt = evalFullBodyProportionPosition(u, v, planeW, planeH);
+
+        positions[idx * 3] = pt.x;
+        positions[idx * 3 + 1] = pt.y;
+        positions[idx * 3 + 2] = 0;
+
+        normals[idx * 3] = 0;
+        normals[idx * 3 + 1] = 0;
+        normals[idx * 3 + 2] = 1;
+
+        uvs[idx * 2] = u;
+        uvs[idx * 2 + 1] = v;
+        legSides[idx] = half.side;
+      }
+    }
+
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < colsPerSide; c++) {
+        const a = half.baseVertex + r * colsHalf + c;
+        const b = a + 1;
+        const d = a + colsHalf;
+        const e = d + 1;
+        indices.push(a, b, d, b, e, d);
+      }
+    }
+  }
+
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geom.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geom.setAttribute('aLegSide', new THREE.BufferAttribute(legSides, 1));
+  geom.setIndex(indices);
+  geom.computeBoundingSphere();
+  return geom;
+}
+
 export class Live2DAvatarRig {
   public readonly root = new THREE.Group();
   private readonly floorGroup = new THREE.Group();
@@ -504,6 +587,7 @@ export class Live2DAvatarRig {
   private neckWorldX = 0;
   private neckWorldY = 0;
   private footWorldY = -2.6;
+  private legTotalWorldLen = 1.6;
   private lastDepthZoom = 0;
   private lastMotionLabel: MotionStateLabel = 'Grounded';
   private lastLandedIntensity = 0;
@@ -663,22 +747,18 @@ export class Live2DAvatarRig {
     this.avatarPivot.position.set(0, this.footWorldY, 0);
     this.avatarContent.position.set(0, -this.footWorldY, 0);
 
-    // Dense unified full-body ArtMesh with inverse-perspective proportion remap
-    const geom = new THREE.PlaneGeometry(this.planeW, this.planeH, 96, 192);
-    const posAttr = geom.attributes.position as THREE.BufferAttribute;
-    const uvAttr = geom.attributes.uv as THREE.BufferAttribute;
-    for (let i = 0; i < posAttr.count; i++) {
-      const pt = evalFullBodyProportionPosition(
-        uvAttr.getX(i),
-        uvAttr.getY(i),
-        this.planeW,
-        this.planeH
-      );
-      posAttr.setXY(i, pt.x, pt.y);
-    }
-    posAttr.needsUpdate = true;
-    geom.computeBoundingSphere();
+    // Split-leg unified full-body ArtMesh with inverse-perspective proportion remap
+    const geom = buildSplitLegPlaneGeometry(this.planeW, this.planeH, 48, 192, 0.496);
     this.geometries.push(geom);
+
+    const hipLWorld = evalFullBodyProportionPosition(0.415, 0.385, this.planeW, this.planeH);
+    const hipRWorld = evalFullBodyProportionPosition(0.585, 0.385, this.planeW, this.planeH);
+    const kneeLWorld = evalFullBodyProportionPosition(0.422, 0.245, this.planeW, this.planeH);
+    const kneeRWorld = evalFullBodyProportionPosition(0.58, 0.245, this.planeW, this.planeH);
+    const ankleLWorld = evalFullBodyProportionPosition(0.426, 0.13, this.planeW, this.planeH);
+    const ankleRWorld = evalFullBodyProportionPosition(0.574, 0.13, this.planeW, this.planeH);
+    const footSoleWorld = evalFullBodyProportionPosition(0.5, 0.02, this.planeW, this.planeH);
+    this.legTotalWorldLen = hipLWorld.y - footSoleWorld.y;
 
     const idlePoseTex = this.poseTextures.idle!;
     const idleAccentTex = this.accentTextures.idle!;
@@ -720,11 +800,16 @@ export class Live2DAvatarRig {
       uBustMobility: { value: 1.0 },
       uPoseSwayX: { value: 0 },
       uPoseDipY: { value: 0 },
-      uJumpKneeBend: { value: 0 },
-      uJumpAir: { value: 0 },
-      uJumpArmLift: { value: 0 },
+      uPelvisDropY: { value: 0 },
+      uLegAnglesL: { value: new THREE.Vector3(0, 0, 0) },
+      uLegAnglesR: { value: new THREE.Vector3(0, 0, 0) },
+      uHipLWorld: { value: new THREE.Vector2(hipLWorld.x, hipLWorld.y) },
+      uHipRWorld: { value: new THREE.Vector2(hipRWorld.x, hipRWorld.y) },
+      uKneeLWorld: { value: new THREE.Vector2(kneeLWorld.x, kneeLWorld.y) },
+      uKneeRWorld: { value: new THREE.Vector2(kneeRWorld.x, kneeRWorld.y) },
+      uAnkleLWorld: { value: new THREE.Vector2(ankleLWorld.x, ankleLWorld.y) },
+      uAnkleRWorld: { value: new THREE.Vector2(ankleRWorld.x, ankleRWorld.y) },
       uJumpHairFloat: { value: 0 },
-      uJumpSide: { value: 1.0 },
       uWaveActiveL: { value: 0 },
       uWaveActiveR: { value: 0 },
       uWaveLeft: { value: new THREE.Vector2(0, 0) },
@@ -1257,6 +1342,8 @@ export class Live2DAvatarRig {
     this.waveLX = damp(this.waveLX, desiredLX, 18, dt);
     this.waveLY = damp(this.waveLY, desiredLY, 18, dt);
 
+    const pelvisDropWorldY = motion.pelvisDropRatio * this.legTotalWorldLen;
+
     for (const mat of this.layerShaders) {
       mat.uniforms.uYaw.value = params.headYaw;
       mat.uniforms.uPitch.value = totalPitch;
@@ -1280,11 +1367,18 @@ export class Live2DAvatarRig {
       mat.uniforms.uBustMobility.value = poseState.bustMobility;
       mat.uniforms.uPoseSwayX.value = poseState.swayX;
       mat.uniforms.uPoseDipY.value = poseState.dipY;
-      mat.uniforms.uJumpKneeBend.value = motion.kneeBend;
-      mat.uniforms.uJumpAir.value = motion.airPhase;
-      mat.uniforms.uJumpArmLift.value = motion.armLift;
+      mat.uniforms.uPelvisDropY.value = pelvisDropWorldY;
+      mat.uniforms.uLegAnglesL.value.set(
+        motion.leftHipAngle,
+        motion.leftKneeAngle,
+        motion.leftAnkleAngle
+      );
+      mat.uniforms.uLegAnglesR.value.set(
+        motion.rightHipAngle,
+        motion.rightKneeAngle,
+        motion.rightAnkleAngle
+      );
       mat.uniforms.uJumpHairFloat.value = motion.hairFloat;
-      mat.uniforms.uJumpSide.value = motion.jumpSide;
       mat.uniforms.uWaveActiveL.value = this.waveActiveL;
       mat.uniforms.uWaveActiveR.value = this.waveActiveR;
       mat.uniforms.uWaveLeft.value.set(this.waveLX, this.waveLY);
@@ -1398,7 +1492,7 @@ export class Live2DAvatarRig {
       poseSwayX: poseState.swayX,
       poseDipY: poseState.dipY,
       torsoBounce: jiggle.torsoBounce,
-      jumpKneeBend: motion.kneeBend,
+      pelvisDropY: pelvisDropWorldY,
     };
 
     const epU = lm.earpiece.x - 0.006;
