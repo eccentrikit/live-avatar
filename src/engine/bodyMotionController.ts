@@ -32,6 +32,7 @@ export interface BodyMotionOutput {
   rightHipAngle: number;
   rightKneeAngle: number;
   rightAnkleAngle: number;
+  jumpPoseMix: number;
 }
 
 const L1_RATIO = 0.425;
@@ -73,6 +74,7 @@ export class BodyMotionController {
   private rightHipAngle = 0;
   private rightKneeAngle = 0;
   private rightAnkleAngle = 0;
+  private jumpPoseMix = 0;
 
   private prevStageY = 0;
   private hasPrevStageY = false;
@@ -97,9 +99,9 @@ export class BodyMotionController {
     this.phase = 'airborne';
     this.anticipationTimer = 0;
     this.jumpVelY = THREE.MathUtils.clamp(
-      3.45 * safeIntensity * Math.sqrt(this.range),
-      2.8,
-      4.3
+      3.15 * safeIntensity * Math.sqrt(this.range),
+      2.6,
+      3.9
     );
     this.hairFloat = -0.55;
     this.jumpCooldown = Math.max(this.jumpCooldown, 0.28);
@@ -196,6 +198,7 @@ export class BodyMotionController {
         const impactVel = this.jumpVelY;
         this.jumpY = 0;
         this.jumpVelY = 0;
+        this.jumpPoseMix = 0;
         this.phase = 'grounded';
         landedIntensity = THREE.MathUtils.clamp(Math.abs(impactVel) / 3.6, 0.5, 1.35);
         this.landingPulse = 1.0;
@@ -256,32 +259,20 @@ export class BodyMotionController {
       const apexFactor =
         THREE.MathUtils.clamp(this.jumpY * 3.1, 0, 1) *
         THREE.MathUtils.clamp(1.0 - Math.max(0, -this.jumpVelY - 1.5) * 0.35, 0, 1);
-      const launchFactor = THREE.MathUtils.clamp((this.jumpVelY - 1.2) / 2.5, 0, 1);
-
-      if (this.jumpSide > 0) {
-        targetRightHip = 0.16 * apexFactor;
-        targetRightKnee = 0.48 * apexFactor;
-        targetRightAnkle = 0.18 * apexFactor + 0.14 * launchFactor;
-        targetLeftHip = -0.1 * apexFactor;
-        targetLeftKnee = -0.3 * apexFactor;
-        targetLeftAnkle = -(0.14 * apexFactor + 0.14 * launchFactor);
-      } else {
-        targetLeftHip = -0.16 * apexFactor;
-        targetLeftKnee = -0.48 * apexFactor;
-        targetLeftAnkle = -(0.18 * apexFactor + 0.14 * launchFactor);
-        targetRightHip = 0.1 * apexFactor;
-        targetRightKnee = 0.3 * apexFactor;
-        targetRightAnkle = 0.14 * apexFactor + 0.14 * launchFactor;
-      }
+      // Gentle organic mid-air buoyancy sway on top of painted pose_jump legs (zero sideways knee kink)
+      const swing = this.jumpSide * 0.055 * apexFactor;
+      targetRightHip = swing * 0.6;
+      targetRightKnee = swing * 0.8;
+      targetRightAnkle = swing * 0.4;
+      targetLeftHip = swing * 0.6;
+      targetLeftKnee = swing * 0.8;
+      targetLeftAnkle = swing * 0.4;
     } else {
-      const theta1 = this.kneeBend * 0.42;
+      const theta1 = this.kneeBend * 0.14;
       const theta2 = Math.asin(
         THREE.MathUtils.clamp((L1_RATIO / L2_RATIO) * Math.sin(theta1), -0.92, 0.92)
       );
-      targetPelvisDropRatio = -(
-        L1_RATIO * (1 - Math.cos(theta1)) +
-        L2_RATIO * (1 - Math.cos(theta2))
-      );
+      targetPelvisDropRatio = -this.kneeBend * 0.055;
       targetLeftHip = -theta1;
       targetLeftKnee = theta1 + theta2;
       targetLeftAnkle = -theta2;
@@ -289,6 +280,24 @@ export class BodyMotionController {
       targetRightKnee = -(theta1 + theta2);
       targetRightAnkle = theta2;
     }
+
+    let targetJumpPoseMix = 0;
+    if (this.phase === 'airborne' && this.jumpY > 0.015) {
+      const takeoffMix = THREE.MathUtils.clamp((this.jumpY - 0.01) / 0.07, 0, 1);
+      const preLandMix =
+        this.jumpVelY < -0.6
+          ? THREE.MathUtils.clamp((this.jumpY - 0.06) / 0.11, 0, 1)
+          : 1;
+      targetJumpPoseMix = Math.min(takeoffMix, preLandMix);
+    }
+    this.jumpPoseMix =
+      this.phase === 'grounded' && this.jumpPoseMix < 0.08
+        ? 0
+        : THREE.MathUtils.clamp(
+            damp(this.jumpPoseMix, targetJumpPoseMix, this.phase === 'airborne' ? 42 : 55, dt),
+            0,
+            1
+          );
 
     const legDamp = this.phase === 'airborne' ? 16 : 20;
     this.pelvisDropRatio = THREE.MathUtils.clamp(
@@ -387,6 +396,7 @@ export class BodyMotionController {
       rightHipAngle: this.rightHipAngle,
       rightKneeAngle: this.rightKneeAngle,
       rightAnkleAngle: this.rightAnkleAngle,
+      jumpPoseMix: this.jumpPoseMix,
     };
   }
 }

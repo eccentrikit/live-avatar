@@ -605,17 +605,18 @@ describe('CameraPoseClassifier', () => {
 });
 
 describe('BodyMotionController', () => {
-  it('executes 3-bone articulated leg jump with floor-locked IK crouch, airborne heel-kick, and zero arm squishing', () => {
+  it('morphs smoothly into dedicated jump pose with natural crouch flex, zero sideways knee kinks, and zero arm squishing', () => {
     const ctrl = new BodyMotionController();
     const base = createDefaultParameters();
 
     ctrl.triggerJump(1.0);
     let anticipationBend = 0;
+    let maxAnticipationHip = 0;
     let minPelvisDrop = 0;
     let peakY = 0;
     let maxAirPhase = 0;
-    let maxKneeKick = 0;
-    let maxAnkleKick = 0;
+    let maxJumpPoseMix = 0;
+    let maxAirKneeAngle = 0;
     let maxHairMag = 0;
     let landedImpact = 0;
     let landingPulseAfter = 0;
@@ -635,21 +636,22 @@ describe('BodyMotionController', () => {
           Math.abs(out.leftHipAngle + out.leftKneeAngle + out.leftAnkleAngle),
           Math.abs(out.rightHipAngle + out.rightKneeAngle + out.rightAnkleAngle)
         );
+        maxAnticipationHip = Math.max(
+          maxAnticipationHip,
+          Math.abs(out.leftHipAngle),
+          Math.abs(out.rightHipAngle)
+        );
         anticipationBend = Math.max(anticipationBend, out.kneeBend);
         minPelvisDrop = Math.min(minPelvisDrop, out.pelvisDropRatio);
       }
       if (out.airborne) {
         peakY = Math.max(peakY, out.jumpY);
         maxAirPhase = Math.max(maxAirPhase, out.airPhase);
-        maxKneeKick = Math.max(
-          maxKneeKick,
+        maxJumpPoseMix = Math.max(maxJumpPoseMix, out.jumpPoseMix);
+        maxAirKneeAngle = Math.max(
+          maxAirKneeAngle,
           Math.abs(out.leftKneeAngle),
           Math.abs(out.rightKneeAngle)
-        );
-        maxAnkleKick = Math.max(
-          maxAnkleKick,
-          Math.abs(out.leftAnkleAngle),
-          Math.abs(out.rightAnkleAngle)
         );
         maxHairMag = Math.max(maxHairMag, Math.abs(out.hairFloat));
       }
@@ -664,12 +666,13 @@ describe('BodyMotionController', () => {
     }
 
     expect(anticipationBend).toBeGreaterThan(0.2);
-    expect(minPelvisDrop).toBeLessThan(-0.005);
+    expect(maxAnticipationHip).toBeLessThanOrEqual(0.16);
+    expect(minPelvisDrop).toBeLessThan(-0.015);
     expect(maxCrouchBootTilt).toBeLessThan(0.02);
-    expect(peakY).toBeGreaterThan(0.35);
+    expect(peakY).toBeGreaterThan(0.30);
     expect(maxAirPhase).toBeGreaterThan(0.5);
-    expect(maxKneeKick).toBeGreaterThan(0.25);
-    expect(maxAnkleKick).toBeGreaterThan(0.08);
+    expect(maxJumpPoseMix).toBeGreaterThan(0.85);
+    expect(maxAirKneeAngle).toBeLessThanOrEqual(0.15);
     expect(maxHairMag).toBeGreaterThan(0.1);
     expect(landedImpact).toBeGreaterThan(0.4);
     expect(landingPulseAfter).toBeGreaterThan(0.8);
@@ -682,6 +685,7 @@ describe('BodyMotionController', () => {
     const settled = ctrl.update(1 / 60, base);
     expect(settled.airborne).toBe(false);
     expect(settled.jumpY).toBe(0);
+    expect(settled.jumpPoseMix).toBeLessThan(0.02);
     expect(settled.kneeBend).toBeLessThan(0.02);
     expect(Math.abs(settled.pelvisDropRatio)).toBeLessThan(0.002);
     expect(Math.abs(settled.leftHipAngle)).toBeLessThan(0.01);

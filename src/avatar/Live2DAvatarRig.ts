@@ -34,6 +34,7 @@ const POSE_KEYS: PoseTextureKey[] = [
   'wave_left',
   'peace_left',
   'flirty_left',
+  'jump',
 ];
 
 const CONTINUOUS_DEFORM_GLSL = /* glsl */ `
@@ -1342,6 +1343,8 @@ export class Live2DAvatarRig {
     this.waveLX = damp(this.waveLX, desiredLX, 18, dt);
     this.waveLY = damp(this.waveLY, desiredLY, 18, dt);
 
+    const jumpMorphActive = motion.jumpPoseMix > 0.005 && Boolean(this.poseTextures.jump);
+    const waveScale = jumpMorphActive ? 1 - motion.jumpPoseMix : 1;
     const pelvisDropWorldY = motion.pelvisDropRatio * this.legTotalWorldLen;
 
     for (const mat of this.layerShaders) {
@@ -1379,29 +1382,37 @@ export class Live2DAvatarRig {
         motion.rightAnkleAngle
       );
       mat.uniforms.uJumpHairFloat.value = motion.hairFloat;
-      mat.uniforms.uWaveActiveL.value = this.waveActiveL;
-      mat.uniforms.uWaveActiveR.value = this.waveActiveR;
+      mat.uniforms.uWaveActiveL.value = this.waveActiveL * waveScale;
+      mat.uniforms.uWaveActiveR.value = this.waveActiveR * waveScale;
       mat.uniforms.uWaveLeft.value.set(this.waveLX, this.waveLY);
       mat.uniforms.uWaveRight.value.set(this.waveRX, this.waveRY);
     }
 
-    const chestA = this.chestMapTextures[poseState.fromKey] ?? this.chestMapTextures.idle;
-    const chestB = this.chestMapTextures[poseState.toKey] ?? this.chestMapTextures.idle;
+    const activeFromKey = jumpMorphActive ? poseState.toKey : poseState.fromKey;
+    const activeToKey: PoseTextureKey = jumpMorphActive ? 'jump' : poseState.toKey;
+    const activePoseMix = jumpMorphActive ? motion.jumpPoseMix : poseState.mix;
+    const activePoseShift = jumpMorphActive ? 0 : poseState.poseShift;
+    const activeTransitionGlow = jumpMorphActive
+      ? Math.max(poseState.transitionGlow, motion.jumpPoseMix * (1 - motion.jumpPoseMix) * 0.9)
+      : poseState.transitionGlow;
+
+    const chestA = this.chestMapTextures[activeFromKey] ?? this.chestMapTextures.idle;
+    const chestB = this.chestMapTextures[activeToKey] ?? this.chestMapTextures.idle;
 
     if (this.baseMat) {
-      const texA = this.poseTextures[poseState.fromKey] ?? this.poseTextures.idle;
-      const texB = this.poseTextures[poseState.toKey] ?? this.poseTextures.idle;
-      const accA = this.accentTextures[poseState.fromKey] ?? this.accentTextures.idle;
-      const accB = this.accentTextures[poseState.toKey] ?? this.accentTextures.idle;
+      const texA = this.poseTextures[activeFromKey] ?? this.poseTextures.idle;
+      const texB = this.poseTextures[activeToKey] ?? this.poseTextures.idle;
+      const accA = this.accentTextures[activeFromKey] ?? this.accentTextures.idle;
+      const accB = this.accentTextures[activeToKey] ?? this.accentTextures.idle;
       this.baseMat.uniforms.uPoseA.value = texA;
       this.baseMat.uniforms.uPoseB.value = texB;
       this.baseMat.uniforms.uAccentMaskA.value = accA;
       this.baseMat.uniforms.uAccentMaskB.value = accB;
       this.baseMat.uniforms.uChestMapA.value = chestA;
       this.baseMat.uniforms.uChestMapB.value = chestB;
-      this.baseMat.uniforms.uPoseMix.value = poseState.mix;
-      this.baseMat.uniforms.uPoseShift.value = poseState.poseShift;
-      this.baseMat.uniforms.uTransitionGlow.value = poseState.transitionGlow;
+      this.baseMat.uniforms.uPoseMix.value = activePoseMix;
+      this.baseMat.uniforms.uPoseShift.value = activePoseShift;
+      this.baseMat.uniforms.uTransitionGlow.value = activeTransitionGlow;
     }
 
     const leftState = this.resolveEyeState(
@@ -1461,13 +1472,13 @@ export class Live2DAvatarRig {
       : 0.0;
 
     if (this.neonMat) {
-      const glowA = this.glowTextures[poseState.fromKey] ?? this.glowTextures.idle;
-      const glowB = this.glowTextures[poseState.toKey] ?? this.glowTextures.idle;
+      const glowA = this.glowTextures[activeFromKey] ?? this.glowTextures.idle;
+      const glowB = this.glowTextures[activeToKey] ?? this.glowTextures.idle;
       this.neonMat.uniforms.uGlowA.value = glowA;
       this.neonMat.uniforms.uGlowB.value = glowB;
       this.neonMat.uniforms.uChestMapA.value = chestA;
       this.neonMat.uniforms.uChestMapB.value = chestB;
-      this.neonMat.uniforms.uPoseMix.value = poseState.mix;
+      this.neonMat.uniforms.uPoseMix.value = activePoseMix;
       this.neonMat.uniforms.uOpacity.value = glowOpacity;
     }
 
