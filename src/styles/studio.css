@@ -551,6 +551,53 @@ select.studio-select {
   color: var(--text-muted);
 }
 
+.pose-cam-cue {
+  font-size: 11px;
+  line-height: 1;
+  opacity: 0.72;
+  transition: opacity 0.15s ease, transform 0.15s ease;
+}
+
+.pose-cam-cue.live {
+  opacity: 1;
+  filter: drop-shadow(0 0 6px rgba(255, 36, 66, 0.55));
+}
+
+.camera-actions-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.camera-action-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 4px 6px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  font-size: 10px;
+  color: var(--text-main);
+  white-space: nowrap;
+}
+
+.camera-action-chip span:last-child {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.tracking-tip {
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--text-muted);
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
 .preset-grid {
   display: grid;
   grid-template-columns: repeat(2, 1fr);

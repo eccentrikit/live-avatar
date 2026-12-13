@@ -10,6 +10,7 @@ import { SpringPhysicsSystem } from '../engine/springPhysics';
 import { JigglePhysicsSystem } from '../engine/jigglePhysics';
 import { PoseController } from '../engine/poseController';
 import { BodyMotionController, MotionStateLabel } from '../engine/bodyMotionController';
+import { damp } from '../engine/filters';
 import { resolveAppAssetUrl } from '../utils/assetUrl';
 import {
   Live2DRigConfig,
@@ -20,7 +21,7 @@ import {
   selectCrispMouthViseme,
 } from './live2dMath';
 
-const POSE_IDS: PoseId[] = ['idle', 'flirty', 'peace', 'shy', 'fierce', 'wave'];
+const POSE_IDS: PoseId[] = ['idle', 'flirty', 'peace', 'shy', 'fierce', 'wave', 'cheer'];
 
 const CONTINUOUS_DEFORM_GLSL = /* glsl */ `
   uniform vec2 uHeadCenter;
@@ -70,6 +71,10 @@ const CONTINUOUS_DEFORM_GLSL = /* glsl */ `
   uniform float uJumpArmLift;
   uniform float uJumpHairFloat;
   uniform float uJumpSide;
+  uniform float uWaveActiveL;
+  uniform float uWaveActiveR;
+  uniform vec2 uWaveLeft;
+  uniform vec2 uWaveRight;
 
   vec3 deformContinuous25D(vec3 pos, vec2 uv) {
     vec2 fs = vec2(uFaceScale, uFaceScale * 0.72);
@@ -162,6 +167,43 @@ const CONTINUOUS_DEFORM_GLSL = /* glsl */ `
     if (abs(uJumpHairFloat) > 0.001) {
       du += sign(uv.x - uNeckPivot.x) * hairZone * max(0.0, uJumpHairFloat) * 0.018 * fs.x;
       dv += hairZone * uJumpHairFloat * 0.022 * fs.y;
+    }
+
+    // 8c. Live dual-hand forearm/palm wave following around wrist cuffs (aspect-correct rigid pendulum)
+    if (uWaveActiveR > 0.005) {
+      float maskR = smoothstep(0.68, 0.76, uv.x) *
+        smoothstep(0.54, 0.63, uv.y) *
+        (1.0 - smoothstep(0.76, 0.84, uv.y)) *
+        uWaveActiveR;
+      if (maskR > 0.002) {
+        vec2 pivotR = vec2(0.79, 0.64);
+        vec2 dWorld = (uv - pivotR) * uPlaneSize;
+        float angR = -uWaveRight.x * 0.28 * maskR;
+        float cr = cos(angR);
+        float sr = sin(angR);
+        vec2 dRot = vec2(dWorld.x * cr - dWorld.y * sr, dWorld.x * sr + dWorld.y * cr);
+        vec2 offR = (dRot - dWorld) / uPlaneSize;
+        du += offR.x + uWaveRight.x * 0.012 * maskR;
+        dv += offR.y + uWaveRight.y * 0.022 * maskR;
+      }
+    }
+
+    if (uWaveActiveL > 0.005) {
+      float maskL = (1.0 - smoothstep(0.24, 0.32, uv.x)) *
+        smoothstep(0.54, 0.63, uv.y) *
+        (1.0 - smoothstep(0.76, 0.84, uv.y)) *
+        uWaveActiveL;
+      if (maskL > 0.002) {
+        vec2 pivotL = vec2(0.21, 0.64);
+        vec2 dWorld = (uv - pivotL) * uPlaneSize;
+        float angL = -uWaveLeft.x * 0.28 * maskL;
+        float cl = cos(angL);
+        float sl = sin(angL);
+        vec2 dRot = vec2(dWorld.x * cl - dWorld.y * sl, dWorld.x * sl + dWorld.y * cl);
+        vec2 offL = (dRot - dWorld) / uPlaneSize;
+        du += offL.x + uWaveLeft.x * 0.012 * maskL;
+        dv += offL.y + uWaveLeft.y * 0.022 * maskL;
+      }
     }
 
     if (uUseChestMap > 0.5) {
@@ -452,6 +494,12 @@ export class Live2DAvatarRig {
   private lastDepthZoom = 0;
   private lastMotionLabel: MotionStateLabel = 'Grounded';
   private lastLandedIntensity = 0;
+  private waveActiveL = 0;
+  private waveActiveR = 0;
+  private waveLX = 0;
+  private waveLY = 0;
+  private waveRX = 0;
+  private waveRY = 0;
 
   private readonly springPhysics = new SpringPhysicsSystem();
   private readonly jigglePhysics = new JigglePhysicsSystem();
@@ -664,6 +712,10 @@ export class Live2DAvatarRig {
       uJumpArmLift: { value: 0 },
       uJumpHairFloat: { value: 0 },
       uJumpSide: { value: 1.0 },
+      uWaveActiveL: { value: 0 },
+      uWaveActiveR: { value: 0 },
+      uWaveLeft: { value: new THREE.Vector2(0, 0) },
+      uWaveRight: { value: new THREE.Vector2(0, 0) },
       uUseChestMap: { value: useChestMap },
       uChestMapA: { value: idleChestMapTex },
       uChestMapB: { value: idleChestMapTex },
@@ -1055,8 +1107,8 @@ export class Live2DAvatarRig {
 
   private resolveEyeState(blink: number, eyeSquint: number, eyeWide: number, eyeHappy: number): EyeState {
     if (eyeHappy > 0.45) return 'happy';
-    if (blink > 0.62) return 'blink';
-    if (blink > 0.22 || eyeSquint > 0.26) return 'smug';
+    if (blink > 0.65) return 'blink';
+    if (blink > 0.38 || eyeSquint > 0.44) return 'smug';
     if (eyeWide > 0.45) return 'wide';
     return 'open';
   }
@@ -1164,6 +1216,38 @@ export class Live2DAvatarRig {
     const activeMouth = selectCrispMouthViseme(params);
     const isMouthClosed = activeMouth === 'closed' ? 1.0 : 0.0;
 
+    // Live hand-wave target: follow real camera hand wave when raised, otherwise lively cheerful wave
+    const toPose = poseState.toPose;
+    const targetWaveActiveR = toPose === 'wave' || toPose === 'cheer' ? 1.0 : 0.0;
+    const targetWaveActiveL = toPose === 'cheer' ? 1.0 : 0.0;
+    this.waveActiveR = damp(this.waveActiveR, targetWaveActiveR, 14, dt);
+    this.waveActiveL = damp(this.waveActiveL, targetWaveActiveL, 14, dt);
+
+    const hasCameraHands = params.handsRaisedCount > 0;
+    const autoWaveX = Math.sin(this.elapsed * 6.8) * 0.65;
+    const autoWaveY = Math.cos(this.elapsed * 3.4) * 0.22;
+    const desiredRX = hasCameraHands ? params.handWaveRightX : targetWaveActiveR > 0.5 ? autoWaveX : 0;
+    const desiredRY = hasCameraHands ? params.handWaveRightY : targetWaveActiveR > 0.5 ? autoWaveY : 0;
+    const desiredLX = hasCameraHands
+      ? params.handsRaisedCount >= 2
+        ? params.handWaveLeftX
+        : 0
+      : targetWaveActiveL > 0.5
+        ? -autoWaveX
+        : 0;
+    const desiredLY = hasCameraHands
+      ? params.handsRaisedCount >= 2
+        ? params.handWaveLeftY
+        : 0
+      : targetWaveActiveL > 0.5
+        ? autoWaveY
+        : 0;
+
+    this.waveRX = damp(this.waveRX, desiredRX, 18, dt);
+    this.waveRY = damp(this.waveRY, desiredRY, 18, dt);
+    this.waveLX = damp(this.waveLX, desiredLX, 18, dt);
+    this.waveLY = damp(this.waveLY, desiredLY, 18, dt);
+
     for (const mat of this.layerShaders) {
       mat.uniforms.uYaw.value = params.headYaw;
       mat.uniforms.uPitch.value = totalPitch;
@@ -1192,6 +1276,10 @@ export class Live2DAvatarRig {
       mat.uniforms.uJumpArmLift.value = motion.armLift;
       mat.uniforms.uJumpHairFloat.value = motion.hairFloat;
       mat.uniforms.uJumpSide.value = motion.jumpSide;
+      mat.uniforms.uWaveActiveL.value = this.waveActiveL;
+      mat.uniforms.uWaveActiveR.value = this.waveActiveR;
+      mat.uniforms.uWaveLeft.value.set(this.waveLX, this.waveLY);
+      mat.uniforms.uWaveRight.value.set(this.waveRX, this.waveRY);
     }
 
     const chestA = this.chestMapTextures[poseState.fromPose] ?? this.chestMapTextures.idle;

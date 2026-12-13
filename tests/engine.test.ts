@@ -23,6 +23,7 @@ import {
   mapGestureToPose,
 } from '../src/tracking/cameraPoseClassifier';
 import { isValidTaskArchive } from '../src/tracking/faceTracker';
+import { EyeBlinkCalibrator } from '../src/tracking/eyeBlinkCalibrator';
 import { resolveAppAssetUrl } from '../src/utils/assetUrl';
 import { createDefaultParameters } from '../src/types/avatar';
 
@@ -449,19 +450,33 @@ describe('CameraPoseClassifier', () => {
   it('triggers poses with debounce, prioritizes hand gestures, and rejects 1-frame glitches', () => {
     const clf = new CameraPoseClassifier();
 
-    // Single brief 40ms frame should not trigger a pose
-    const glitch = clf.update(0.04, [{ name: 'Victory', score: 0.9 }], neutralFace);
+    // Single brief 30ms frame should not trigger a pose
+    const glitch = clf.update(0.03, [{ name: 'Victory', score: 0.9 }], neutralFace);
     expect(glitch.triggeredPose).toBeNull();
 
     // Returning to neutral resets candidate hold
     clf.update(0.05, [], neutralFace);
 
-    // Holding Victory >= 0.16s triggers peace (even if smiling/furrowing face disagrees)
+    // Holding Victory >= 0.05s triggers peace swiftly (even if face disagrees)
     const furiousFace: CameraFaceCueInput = { ...neutralFace, browFurrow: 0.85 };
-    clf.update(0.09, [{ name: 'Victory', score: 0.88 }], furiousFace);
-    const triggered = clf.update(0.09, [{ name: 'Victory', score: 0.88 }], furiousFace);
+    clf.update(0.03, [{ name: 'Victory', score: 0.88 }], furiousFace);
+    const triggered = clf.update(0.03, [{ name: 'Victory', score: 0.88 }], furiousFace);
     expect(triggered.triggeredPose).toBe('peace');
     expect(triggered.source).toBe('gesture');
+
+    // Raising 2 hands switches quickly to cheer ('Both Up') even with Open_Palm/None
+    let cheerPose = null as string | null;
+    for (let i = 0; i < 10; i++) {
+      const step = clf.update(0.05, [{ name: 'Open_Palm', score: 0.8 }], neutralFace, 2);
+      if (step.triggeredPose) cheerPose = step.triggeredPose;
+    }
+    expect(cheerPose).toBe('cheer');
+
+    // Motion-blur fallback: 1 raised hand with 'None' still holds/triggers wave
+    const blurClf = new CameraPoseClassifier();
+    blurClf.update(0.03, [{ name: 'None', score: 0.9 }], neutralFace, 1);
+    const blurWave = blurClf.update(0.03, [{ name: 'None', score: 0.9 }], neutralFace, 1);
+    expect(blurWave.triggeredPose).toBe('wave');
   });
 
   it('detects facial cues as fallback when no hand gesture is shown', () => {
@@ -483,14 +498,14 @@ describe('CameraPoseClassifier', () => {
     const clf = new CameraPoseClassifier();
 
     // Trigger wave via hand gesture
-    clf.update(0.1, [{ name: 'Open_Palm', score: 0.92 }], neutralFace);
-    const wave = clf.update(0.1, [{ name: 'Open_Palm', score: 0.92 }], neutralFace);
+    clf.update(0.04, [{ name: 'Open_Palm', score: 0.92 }], neutralFace, 1);
+    const wave = clf.update(0.04, [{ name: 'Open_Palm', score: 0.92 }], neutralFace, 1);
     expect(wave.triggeredPose).toBe('wave');
 
-    // Hold neutral past 2.0s -> returns to idle once
+    // Hold neutral past 0.65s gesture return -> returns to idle promptly
     let returnPose: string | null = null;
-    for (let i = 0; i < 25; i++) {
-      const step = clf.update(0.1, [], neutralFace);
+    for (let i = 0; i < 10; i++) {
+      const step = clf.update(0.1, [], neutralFace, 0);
       if (step.triggeredPose) returnPose = step.triggeredPose;
     }
     expect(returnPose).toBe('idle');
@@ -638,5 +653,63 @@ describe('resolveAppAssetUrl', () => {
     expect(
       resolveAppAssetUrl('avatar/pose_idle.png', '/', 'http://127.0.0.1:5173/')
     ).toBe('http://127.0.0.1:5173/avatar/pose_idle.png');
+  });
+});
+
+describe('EyeBlinkCalibrator', () => {
+  it('reads narrower/monolid resting eyes and wide resting eyes equally as 100% open at rest', () => {
+    const narrow = new EyeBlinkCalibrator();
+    let narrowOut = narrow.update(1 / 30, {
+      rawBlinkLeft: 0.42,
+      rawBlinkRight: 0.40,
+      rawSquint: 0.34,
+      headPitch: 0,
+    });
+    for (let i = 0; i < 15; i++) {
+      narrowOut = narrow.update(1 / 30, {
+        rawBlinkLeft: 0.42,
+        rawBlinkRight: 0.40,
+        rawSquint: 0.34,
+        headPitch: 0,
+      });
+    }
+    expect(narrowOut.blinkLeft).toBe(0);
+    expect(narrowOut.blinkRight).toBe(0);
+    expect(narrowOut.eyeSquint).toBe(0);
+
+    // Real intentional blink closes cleanly even from higher resting baseline
+    const closed = narrow.update(1 / 30, {
+      rawBlinkLeft: 0.88,
+      rawBlinkRight: 0.86,
+      rawSquint: 0.45,
+      headPitch: 0,
+    });
+    expect(closed.blinkLeft).toBeGreaterThan(0.85);
+    expect(closed.blinkRight).toBeGreaterThan(0.85);
+  });
+
+  it('prevents false blinks when glancing downward and supports asymmetric winks & manual calibration', () => {
+    const cal = new EyeBlinkCalibrator();
+    cal.calibrate(0.32, 0.31, 0.25);
+
+    // Looking down slightly lifts raw ARKit eyeBlink scores without intending a blink
+    const lookingDown = cal.update(1 / 30, {
+      rawBlinkLeft: 0.48,
+      rawBlinkRight: 0.47,
+      rawSquint: 0.35,
+      headPitch: -0.25,
+    });
+    expect(lookingDown.blinkLeft).toBe(0);
+    expect(lookingDown.blinkRight).toBe(0);
+
+    // Real left-eye wink stays asymmetric
+    const wink = cal.update(1 / 30, {
+      rawBlinkLeft: 0.85,
+      rawBlinkRight: 0.32,
+      rawSquint: 0.35,
+      headPitch: 0,
+    });
+    expect(wink.blinkLeft).toBeGreaterThan(0.8);
+    expect(wink.blinkRight).toBe(0);
   });
 });

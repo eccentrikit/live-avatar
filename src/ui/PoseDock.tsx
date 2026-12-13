@@ -5,6 +5,7 @@ import { POSES } from '../engine/poseController';
 interface PoseDockProps {
   activePose: PoseId;
   autoPose: boolean;
+  cameraPoseActive: boolean;
   onSelectPose: (id: PoseId) => void;
   onToggleAutoPose: () => void;
 }
@@ -12,6 +13,7 @@ interface PoseDockProps {
 export function PoseDock({
   activePose,
   autoPose,
+  cameraPoseActive,
   onSelectPose,
   onToggleAutoPose,
 }: PoseDockProps) {
@@ -35,10 +37,18 @@ export function PoseDock({
           type="button"
           className={`pose-btn ${activePose === pose.id ? 'active' : ''}`}
           onClick={() => onSelectPose(pose.id)}
-          title={`Switch pose to ${pose.label} (Hotkey: ${pose.hotkey})`}
+          title={`${pose.label} (Hotkey: ${pose.hotkey}) — ${pose.cameraHint}`}
         >
           <span className="hotkey-badge">{pose.hotkey}</span>
           <span>{pose.label}</span>
+          {pose.cameraCue && (
+            <span
+              className={`pose-cam-cue ${cameraPoseActive ? 'live' : ''}`}
+              aria-hidden="true"
+            >
+              {pose.cameraCue}
+            </span>
+          )}
         </button>
       ))}
     </div>

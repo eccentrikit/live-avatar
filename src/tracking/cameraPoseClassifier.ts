@@ -31,12 +31,13 @@ interface PoseCueMatch {
   source: Exclude<CameraPoseSource, 'none'>;
 }
 
-const MIN_GESTURE_SCORE = 0.56;
-const GESTURE_HOLD_SEC = 0.16;
-const FACE_HOLD_SEC = 0.3;
-const ACTIVE_LOCK_SEC = 0.9;
+const MIN_GESTURE_SCORE = 0.48;
+const GESTURE_HOLD_SEC = 0.05;
+const FACE_HOLD_SEC = 0.25;
+const ACTIVE_LOCK_SEC = 0.20;
 const MANUAL_GRACE_SEC = 1.2;
-const NEUTRAL_RETURN_SEC = 2.0;
+const GESTURE_RETURN_SEC = 0.65;
+const FACE_RETURN_SEC = 1.4;
 
 export function mapGestureToPose(name: string, score: number): { pose: PoseId; label: string } | null {
   if (!Number.isFinite(score) || score < MIN_GESTURE_SCORE || !name || name === 'None') {
@@ -122,7 +123,19 @@ export class CameraPoseClassifier {
     this.lockRemaining = MANUAL_GRACE_SEC;
   }
 
-  private pickBestMatch(gestures: CameraGestureInput[], face: CameraFaceCueInput): PoseCueMatch | null {
+  private pickBestMatch(
+    gestures: CameraGestureInput[],
+    face: CameraFaceCueInput,
+    raisedHandCount: number
+  ): PoseCueMatch | null {
+    const hasBlockingFistOrDown = gestures.some(
+      (g) => g.score >= MIN_GESTURE_SCORE && (g.name === 'Closed_Fist' || g.name === 'Thumb_Down')
+    );
+
+    if (raisedHandCount >= 2 && !hasBlockingFistOrDown) {
+      return { pose: 'cheer', label: '🙌 Both Up', source: 'gesture' };
+    }
+
     let bestGesture: { pose: PoseId; label: string; score: number } | null = null;
     for (const g of gestures) {
       const mapped = mapGestureToPose(g.name, g.score);
@@ -134,6 +147,11 @@ export class CameraPoseClassifier {
       return { pose: bestGesture.pose, label: bestGesture.label, source: 'gesture' };
     }
 
+    // Motion-blur resilient fallback: a raised moving hand whose gesture briefly reads 'None' keeps waving!
+    if (raisedHandCount === 1) {
+      return { pose: 'wave', label: '✋ Wave', source: 'gesture' };
+    }
+
     const faceMatch = mapFaceCueToPose(face);
     if (faceMatch) {
       return { pose: faceMatch.pose, label: faceMatch.label, source: 'face' };
@@ -141,11 +159,16 @@ export class CameraPoseClassifier {
     return null;
   }
 
-  public update(dt: number, gestures: CameraGestureInput[], face: CameraFaceCueInput): CameraPoseStepResult {
+  public update(
+    dt: number,
+    gestures: CameraGestureInput[],
+    face: CameraFaceCueInput,
+    raisedHandCount = 0
+  ): CameraPoseStepResult {
     const safeDt = Math.max(0, Math.min(0.1, Number.isFinite(dt) ? dt : 0));
     this.lockRemaining = Math.max(0, this.lockRemaining - safeDt);
 
-    const match = this.pickBestMatch(gestures, face);
+    const match = this.pickBestMatch(gestures, face, raisedHandCount);
     let triggeredPose: PoseId | null = null;
 
     if (!match) {
@@ -156,7 +179,9 @@ export class CameraPoseClassifier {
 
       if (this.cameraDrivenPose !== null && this.cameraDrivenPose !== 'idle') {
         this.neutralElapsed += safeDt;
-        if (this.neutralElapsed >= NEUTRAL_RETURN_SEC) {
+        const returnDelay =
+          this.activeSource === 'gesture' ? GESTURE_RETURN_SEC : FACE_RETURN_SEC;
+        if (this.neutralElapsed >= returnDelay) {
           this.cameraDrivenPose = null;
           this.activeLabel = '';
           this.activeSource = 'none';

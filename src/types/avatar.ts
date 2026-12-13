@@ -1,4 +1,4 @@
-export type PoseId = 'idle' | 'flirty' | 'peace' | 'shy' | 'fierce' | 'wave';
+export type PoseId = 'idle' | 'flirty' | 'peace' | 'shy' | 'fierce' | 'wave' | 'cheer';
 
 export type ExpressionId =
   | 'neutral'
@@ -28,6 +28,11 @@ export interface AvatarParameters {
   proximityZ: number;
   bodyYaw: number;
   bodyRoll: number;
+  handWaveLeftX: number;
+  handWaveLeftY: number;
+  handWaveRightX: number;
+  handWaveRightY: number;
+  handsRaisedCount: number;
   breath: number;
   blinkLeft: number;
   blinkRight: number;
@@ -103,6 +108,11 @@ export function createDefaultParameters(): AvatarParameters {
     proximityZ: 0,
     bodyYaw: 0,
     bodyRoll: 0,
+    handWaveLeftX: 0,
+    handWaveLeftY: 0,
+    handWaveRightX: 0,
+    handWaveRightY: 0,
+    handsRaisedCount: 0,
     breath: 0,
     blinkLeft: 0,
     blinkRight: 0,

@@ -65,6 +65,7 @@ export function App() {
   const [mirrorWebcam, setMirrorWebcam] = useState(true);
   const [smoothing, setSmoothing] = useState(0.55);
   const [sensitivity, setSensitivity] = useState(1.0);
+  const [blinkSensitivity, setBlinkSensitivity] = useState(1.0);
   const [cameraPoseEnabled, setCameraPoseEnabled] = useState(true);
   const [motionLabel, setMotionLabel] = useState<MotionStateLabel>('Grounded');
   const [cameraPoseTelemetry, setCameraPoseTelemetry] = useState<CameraPoseTelemetry>({
@@ -492,6 +493,7 @@ export function App() {
               mirrorWebcam={mirrorWebcam}
               smoothing={smoothing}
               sensitivity={sensitivity}
+              blinkSensitivity={blinkSensitivity}
               cameraPoseEnabled={cameraPoseEnabled}
               cameraPoseTelemetry={cameraPoseTelemetry}
               motionLabel={motionLabel}
@@ -510,6 +512,10 @@ export function App() {
               onChangeSensitivity={(v) => {
                 setSensitivity(v);
                 faceTrackerRef.current.setSensitivity(v);
+              }}
+              onChangeBlinkSensitivity={(v) => {
+                setBlinkSensitivity(v);
+                faceTrackerRef.current.setBlinkSensitivity(v);
               }}
               onChangeCameraPose={(v) => setCameraPoseEnabled(v)}
               micActive={micActive}
@@ -551,6 +557,7 @@ export function App() {
             <PoseDock
               activePose={activePose}
               autoPose={accessories.autoPose}
+              cameraPoseActive={webcamActive && cameraPoseEnabled}
               onSelectPose={handleSelectPose}
               onToggleAutoPose={() => handleUpdateAccessories({ autoPose: !accessories.autoPose })}
             />

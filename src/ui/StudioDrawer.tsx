@@ -29,6 +29,7 @@ interface StudioDrawerProps {
   mirrorWebcam: boolean;
   smoothing: number;
   sensitivity: number;
+  blinkSensitivity: number;
   cameraPoseEnabled: boolean;
   cameraPoseTelemetry: CameraPoseTelemetry;
   motionLabel: MotionStateLabel;
@@ -39,6 +40,7 @@ interface StudioDrawerProps {
   onChangeMirror: (v: boolean) => void;
   onChangeSmoothing: (v: number) => void;
   onChangeSensitivity: (v: number) => void;
+  onChangeBlinkSensitivity: (v: number) => void;
   onChangeCameraPose: (v: boolean) => void;
 
   micActive: boolean;
@@ -201,8 +203,16 @@ export function StudioDrawer(props: StudioDrawerProps) {
                   </div>
                 )}
 
+                <div className="camera-actions-grid">
+                  <div className="camera-action-chip"><span>✋ 1 Hand</span><span>Wave (follows)</span></div>
+                  <div className="camera-action-chip"><span>🙌 2 Hands</span><span>Both Up</span></div>
+                  <div className="camera-action-chip"><span>✌️ / 😊</span><span>Peace</span></div>
+                  <div className="camera-action-chip"><span>👍 / 😉</span><span>Flirty</span></div>
+                  <div className="camera-action-chip"><span>✊ / 😠</span><span>Fierce</span></div>
+                  <div className="camera-action-chip"><span>👎 / 😳</span><span>Shy</span></div>
+                </div>
                 <div className="gesture-guide">
-                  ✌️ Peace · ✋ Wave · ✊ Fierce · 👍 Flirty · 👎 Shy · 😉 Wink · Lean/Bob = Sway
+                  Stand = neutral · Jump / Crouch / Lean = Stage Move
                 </div>
               </div>
 
@@ -280,6 +290,26 @@ export function StudioDrawer(props: StudioDrawerProps) {
                   onChange={(e) => props.onChangeSensitivity(parseFloat(e.target.value))}
                 />
               </label>
+
+              <label className="slider-field">
+                <span className="slider-header">
+                  <span>Blink Sensitivity</span>
+                  <span className="slider-val">{Math.round(props.blinkSensitivity * 100)}%</span>
+                </span>
+                <input
+                  type="range"
+                  min={0.5}
+                  max={1.5}
+                  step={0.05}
+                  value={props.blinkSensitivity}
+                  onChange={(e) => props.onChangeBlinkSensitivity(parseFloat(e.target.value))}
+                />
+              </label>
+
+              <div className="tracking-tip">
+                Tip: Auto-calibrates your open eyes automatically. Keep eyes relaxed and click{' '}
+                <strong>Recenter Neutral (C)</strong> anytime.
+              </div>
             </div>
 
             <div className="drawer-section">

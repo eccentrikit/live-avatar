@@ -7,6 +7,7 @@ import {
   CameraPoseClassifier,
   CameraPoseSource,
 } from './cameraPoseClassifier';
+import { EyeBlinkCalibrator } from './eyeBlinkCalibrator';
 import { resolveAppAssetUrl } from '../utils/assetUrl';
 
 export interface CameraDeviceInfo {
@@ -106,9 +107,20 @@ export class FaceTracker {
   private hasCalibratedCenter = false;
 
   private cameraPoseEnabled = true;
+  private readonly eyeCalibrator = new EyeBlinkCalibrator();
+  private lastRawBlinkLeft = 0;
+  private lastRawBlinkRight = 0;
+  private lastRawSquint = 0;
   private readonly poseClassifier = new CameraPoseClassifier();
   private latestGestures: CameraGestureInput[] = [];
   private latestHandLandmarks: Array<Array<{ x: number; y: number; z: number }>> = [];
+  private latestHandsRaised = 0;
+  private anchorHandLX: number | null = null;
+  private anchorHandRX: number | null = null;
+  private latestWaveLX = 0;
+  private latestWaveLY = 0;
+  private latestWaveRX = 0;
+  private latestWaveRY = 0;
   private pendingAutoPose: PoseId | null = null;
   private latestActiveCue = '';
   private latestCandidateCue = '';
@@ -138,6 +150,10 @@ export class FaceTracker {
     smile: new OneEuroFilter(1.8, 0.2),
     frown: new OneEuroFilter(1.8, 0.2),
     pucker: new OneEuroFilter(2.2, 0.25),
+    handLX: new OneEuroFilter(3.8, 0.45),
+    handLY: new OneEuroFilter(3.8, 0.45),
+    handRX: new OneEuroFilter(3.8, 0.45),
+    handRY: new OneEuroFilter(3.8, 0.45),
   };
 
   private readonly latest: Partial<AvatarParameters> = {};
@@ -202,6 +218,9 @@ export class FaceTracker {
           },
           runningMode: 'VIDEO',
           numHands: 2,
+          minHandDetectionConfidence: 0.42,
+          minHandPresenceConfidence: 0.42,
+          minTrackingConfidence: 0.42,
         });
 
       try {
@@ -240,6 +259,10 @@ export class FaceTracker {
     this.sensitivity = Math.max(0.4, Math.min(1.8, val));
   }
 
+  public setBlinkSensitivity(val: number): void {
+    this.eyeCalibrator.setSensitivity(val);
+  }
+
   public setSmoothing(val: number): void {
     this.smoothing = Math.max(0, Math.min(1, val));
     // Higher smoothing -> lower minCutoff
@@ -265,6 +288,13 @@ export class FaceTracker {
       this.poseClassifier.reset();
       this.latestGestures = [];
       this.latestHandLandmarks = [];
+      this.latestHandsRaised = 0;
+      this.anchorHandLX = null;
+      this.anchorHandRX = null;
+      this.latestWaveLX = 0;
+      this.latestWaveLY = 0;
+      this.latestWaveRX = 0;
+      this.latestWaveRY = 0;
       this.pendingAutoPose = null;
       this.latestActiveCue = '';
       this.latestCandidateCue = '';
@@ -310,6 +340,7 @@ export class FaceTracker {
     this.baseFaceY = this.rawFaceY;
     this.baseEyeDist = Math.max(0.025, this.rawEyeDist);
     this.hasCalibratedCenter = true;
+    this.eyeCalibrator.calibrate(this.lastRawBlinkLeft, this.lastRawBlinkRight, this.lastRawSquint);
   }
 
   public async start(deviceId?: string): Promise<FaceTrackerStatus> {
@@ -348,9 +379,20 @@ export class FaceTracker {
       await this.ensureModel();
 
       Object.values(this.filters).forEach((f) => f.reset());
+      this.eyeCalibrator.reset();
+      this.lastRawBlinkLeft = 0;
+      this.lastRawBlinkRight = 0;
+      this.lastRawSquint = 0;
       this.poseClassifier.reset();
       this.latestGestures = [];
       this.latestHandLandmarks = [];
+      this.latestHandsRaised = 0;
+      this.anchorHandLX = null;
+      this.anchorHandRX = null;
+      this.latestWaveLX = 0;
+      this.latestWaveLY = 0;
+      this.latestWaveRX = 0;
+      this.latestWaveRY = 0;
       this.pendingAutoPose = null;
       this.latestActiveCue = '';
       this.latestCandidateCue = '';
@@ -395,6 +437,13 @@ export class FaceTracker {
     this.poseClassifier.reset();
     this.latestGestures = [];
     this.latestHandLandmarks = [];
+    this.latestHandsRaised = 0;
+    this.anchorHandLX = null;
+    this.anchorHandRX = null;
+    this.latestWaveLX = 0;
+    this.latestWaveLY = 0;
+    this.latestWaveRX = 0;
+    this.latestWaveRY = 0;
     this.pendingAutoPose = null;
     this.latestActiveCue = '';
     this.latestCandidateCue = '';
@@ -530,17 +579,26 @@ export class FaceTracker {
         const rawBlinkR = bs('eyeBlinkRight');
         const blinkLeft = this.mirror ? rawBlinkR : rawBlinkL;
         const blinkRight = this.mirror ? rawBlinkL : rawBlinkR;
+        const rawSquint = (bs('eyeSquintLeft') + bs('eyeSquintRight')) * 0.5;
 
-        this.latest.blinkLeft = this.filters.blinkL.filter(THREE.MathUtils.clamp(blinkLeft * 1.25, 0, 1), dt);
-        this.latest.blinkRight = this.filters.blinkR.filter(THREE.MathUtils.clamp(blinkRight * 1.25, 0, 1), dt);
+        this.lastRawBlinkLeft = blinkLeft;
+        this.lastRawBlinkRight = blinkRight;
+        this.lastRawSquint = rawSquint;
+
+        const calibratedEyes = this.eyeCalibrator.update(dt, {
+          rawBlinkLeft: blinkLeft,
+          rawBlinkRight: blinkRight,
+          rawSquint,
+          headPitch: this.latest.headPitch ?? 0,
+        });
+
+        this.latest.blinkLeft = this.filters.blinkL.filter(calibratedEyes.blinkLeft, dt);
+        this.latest.blinkRight = this.filters.blinkR.filter(calibratedEyes.blinkRight, dt);
         this.latest.eyeWide = this.filters.eyeWide.filter(
           THREE.MathUtils.clamp((bs('eyeWideLeft') + bs('eyeWideRight')) * 0.72, 0, 1),
           dt
         );
-        this.latest.eyeSquint = this.filters.eyeSquint.filter(
-          THREE.MathUtils.clamp((bs('eyeSquintLeft') + bs('eyeSquintRight')) * 0.75, 0, 1),
-          dt
-        );
+        this.latest.eyeSquint = this.filters.eyeSquint.filter(calibratedEyes.eyeSquint, dt);
 
         const lookH =
           ((bs('eyeLookOutLeft') + bs('eyeLookInRight')) -
@@ -607,8 +665,12 @@ export class FaceTracker {
         this.latest.visemeI = THREE.MathUtils.clamp(mouthStretch * 0.85, 0, 1);
       }
 
-      // Throttled hand gesture recognition (~13Hz) on same video stream
-      if (this.cameraPoseEnabled && this.gestureRecognizer && wallNow - this.lastGestureRunWallMs >= 75) {
+      // Fast dual-hand gesture + wave oscillation tracking (~30Hz) on the same video stream
+      if (this.cameraPoseEnabled && this.gestureRecognizer && wallNow - this.lastGestureRunWallMs >= 33) {
+        const gestureDt = Math.max(
+          0.008,
+          Math.min(0.1, this.lastGestureRunWallMs > 0 ? (wallNow - this.lastGestureRunWallMs) / 1000 : dt)
+        );
         this.lastGestureRunWallMs = wallNow;
         const gestureTs = Math.max(this.lastGestureMs + 1, Math.round(wallNow));
         this.lastGestureMs = gestureTs;
@@ -622,9 +684,75 @@ export class FaceTracker {
           }
           this.latestGestures = nextGestures;
           this.latestHandLandmarks = gResult.landmarks ?? [];
+
+          const raised: Array<{ wx: number; wy: number; tiltX: number }> = [];
+          for (const hand of this.latestHandLandmarks) {
+            if (!hand || hand.length < 13) continue;
+            const wx = this.mirror ? 1 - hand[0].x : hand[0].x;
+            const wy = hand[0].y;
+            const tx = this.mirror ? 1 - hand[12].x : hand[12].x;
+            const ty = hand[12].y;
+            if (wy < 0.86 || ty < 0.78) {
+              raised.push({ wx, wy, tiltX: tx - wx });
+            }
+          }
+          this.latestHandsRaised = raised.length;
+
+          let targetLX = 0;
+          let targetLY = 0;
+          let targetRX = 0;
+          let targetRY = 0;
+
+          if (raised.length >= 2) {
+            raised.sort((a, b) => a.wx - b.wx);
+            const leftHand = raised[0];
+            const rightHand = raised[raised.length - 1];
+            this.anchorHandLX =
+              this.anchorHandLX === null
+                ? leftHand.wx
+                : this.anchorHandLX + (leftHand.wx - this.anchorHandLX) * 0.04;
+            this.anchorHandRX =
+              this.anchorHandRX === null
+                ? rightHand.wx
+                : this.anchorHandRX + (rightHand.wx - this.anchorHandRX) * 0.04;
+            targetLX = THREE.MathUtils.clamp(
+              leftHand.tiltX * 2.8 + (leftHand.wx - this.anchorHandLX) * 4.5,
+              -1,
+              1
+            );
+            targetLY = THREE.MathUtils.clamp((0.68 - leftHand.wy) * 2.4, -1, 1);
+            targetRX = THREE.MathUtils.clamp(
+              rightHand.tiltX * 2.8 + (rightHand.wx - this.anchorHandRX) * 4.5,
+              -1,
+              1
+            );
+            targetRY = THREE.MathUtils.clamp((0.68 - rightHand.wy) * 2.4, -1, 1);
+          } else if (raised.length === 1) {
+            const single = raised[0];
+            this.anchorHandLX = null;
+            this.anchorHandRX =
+              this.anchorHandRX === null
+                ? single.wx
+                : this.anchorHandRX + (single.wx - this.anchorHandRX) * 0.04;
+            targetRX = THREE.MathUtils.clamp(
+              single.tiltX * 2.8 + (single.wx - this.anchorHandRX) * 4.5,
+              -1,
+              1
+            );
+            targetRY = THREE.MathUtils.clamp((0.68 - single.wy) * 2.4, -1, 1);
+          } else {
+            this.anchorHandLX = null;
+            this.anchorHandRX = null;
+          }
+
+          this.latestWaveLX = this.filters.handLX.filter(targetLX, gestureDt);
+          this.latestWaveLY = this.filters.handLY.filter(targetLY, gestureDt);
+          this.latestWaveRX = this.filters.handRX.filter(targetRX, gestureDt);
+          this.latestWaveRY = this.filters.handRY.filter(targetRY, gestureDt);
         } catch {
           this.latestGestures = [];
           this.latestHandLandmarks = [];
+          this.latestHandsRaised = 0;
         }
       }
 
@@ -633,15 +761,20 @@ export class FaceTracker {
 
     // Evaluate camera auto-pose classifier smoothly per animation frame
     if (this.cameraPoseEnabled) {
-      const step = this.poseClassifier.update(dt, this.latestGestures, {
-        blinkLeft: this.latest.blinkLeft ?? 0,
-        blinkRight: this.latest.blinkRight ?? 0,
-        browFurrow: this.latest.browFurrow ?? 0,
-        browInnerUp: this.latest.browInnerUp ?? 0,
-        mouthSmile: this.latest.mouthSmile ?? 0,
-        headPitch: this.latest.headPitch ?? 0,
-        headRoll: this.latest.headRoll ?? 0,
-      });
+      const step = this.poseClassifier.update(
+        dt,
+        this.latestGestures,
+        {
+          blinkLeft: this.latest.blinkLeft ?? 0,
+          blinkRight: this.latest.blinkRight ?? 0,
+          browFurrow: this.latest.browFurrow ?? 0,
+          browInnerUp: this.latest.browInnerUp ?? 0,
+          mouthSmile: this.latest.mouthSmile ?? 0,
+          headPitch: this.latest.headPitch ?? 0,
+          headRoll: this.latest.headRoll ?? 0,
+        },
+        this.latestHandsRaised
+      );
       this.latestActiveCue = step.activeLabel;
       this.latestCandidateCue = step.candidateLabel;
       this.latestCueSource = step.source;
@@ -661,6 +794,11 @@ export class FaceTracker {
     outParams.proximityZ = this.latest.proximityZ ?? 0;
     outParams.bodyYaw = this.latest.bodyYaw ?? 0;
     outParams.bodyRoll = this.latest.bodyRoll ?? 0;
+    outParams.handWaveLeftX = this.latestWaveLX;
+    outParams.handWaveLeftY = this.latestWaveLY;
+    outParams.handWaveRightX = this.latestWaveRX;
+    outParams.handWaveRightY = this.latestWaveRY;
+    outParams.handsRaisedCount = this.latestHandsRaised;
     outParams.blinkLeft = this.latest.blinkLeft ?? 0;
     outParams.blinkRight = this.latest.blinkRight ?? 0;
     outParams.eyeWide = Math.max(outParams.eyeWide, this.latest.eyeWide ?? 0);

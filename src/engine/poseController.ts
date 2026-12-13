@@ -5,25 +5,91 @@ export interface PoseMeta {
   id: PoseId;
   label: string;
   hotkey: string;
+  cameraCue: string;
+  cameraHint: string;
   bodyYawBias: number;
   bodyRollBias: number;
   headPitchBias: number;
 }
 
 export const POSES: PoseMeta[] = [
-  { id: 'idle', label: 'Stand', hotkey: 'Q', bodyYawBias: 0.0, bodyRollBias: 0.0, headPitchBias: 0.0 },
-  { id: 'flirty', label: 'Flirty', hotkey: 'W', bodyYawBias: 0.08, bodyRollBias: 0.04, headPitchBias: -0.02 },
-  { id: 'peace', label: 'Peace', hotkey: 'E', bodyYawBias: -0.06, bodyRollBias: -0.03, headPitchBias: 0.02 },
-  { id: 'shy', label: 'Shy', hotkey: 'R', bodyYawBias: 0.04, bodyRollBias: -0.04, headPitchBias: -0.05 },
-  { id: 'fierce', label: 'Fierce', hotkey: 'T', bodyYawBias: -0.07, bodyRollBias: 0.03, headPitchBias: -0.03 },
-  { id: 'wave', label: 'Wave', hotkey: 'Y', bodyYawBias: -0.05, bodyRollBias: -0.03, headPitchBias: 0.03 },
+  {
+    id: 'idle',
+    label: 'Stand',
+    hotkey: 'Q',
+    cameraCue: '',
+    cameraHint: 'Returns to Stand when hands & face are neutral',
+    bodyYawBias: 0.0,
+    bodyRollBias: 0.0,
+    headPitchBias: 0.0,
+  },
+  {
+    id: 'flirty',
+    label: 'Flirty',
+    hotkey: 'W',
+    cameraCue: '👍',
+    cameraHint: 'Camera: 👍 Thumbs Up / 🤟 / 😉 Wink',
+    bodyYawBias: 0.08,
+    bodyRollBias: 0.04,
+    headPitchBias: -0.02,
+  },
+  {
+    id: 'peace',
+    label: 'Peace',
+    hotkey: 'E',
+    cameraCue: '✌️',
+    cameraHint: 'Camera: ✌️ Peace Sign or 😊 Big Smile',
+    bodyYawBias: -0.06,
+    bodyRollBias: -0.03,
+    headPitchBias: 0.02,
+  },
+  {
+    id: 'shy',
+    label: 'Shy',
+    hotkey: 'R',
+    cameraCue: '👎',
+    cameraHint: 'Camera: 👎 Thumbs Down or 😳 Shy Tilt',
+    bodyYawBias: 0.04,
+    bodyRollBias: -0.04,
+    headPitchBias: -0.05,
+  },
+  {
+    id: 'fierce',
+    label: 'Fierce',
+    hotkey: 'T',
+    cameraCue: '✊',
+    cameraHint: 'Camera: ✊ Fist or 😠 Furrowed Brow',
+    bodyYawBias: -0.07,
+    bodyRollBias: 0.03,
+    headPitchBias: -0.03,
+  },
+  {
+    id: 'wave',
+    label: 'Wave',
+    hotkey: 'Y',
+    cameraCue: '✋',
+    cameraHint: 'Camera: ✋ Raise 1 hand & wave (follows hand!)',
+    bodyYawBias: -0.05,
+    bodyRollBias: -0.03,
+    headPitchBias: 0.03,
+  },
+  {
+    id: 'cheer',
+    label: 'Both Up',
+    hotkey: 'U',
+    cameraCue: '🙌',
+    cameraHint: 'Camera: 🙌 Raise both hands & wave (both follow!)',
+    bodyYawBias: 0.0,
+    bodyRollBias: 0.0,
+    headPitchBias: 0.04,
+  },
 ];
 
 export const EXPRESSION_TO_POSE: Record<ExpressionId, PoseId> = {
   neutral: 'idle',
   smug: 'flirty',
   happy: 'peace',
-  surprised: 'wave',
+  surprised: 'cheer',
   shy: 'shy',
   angry: 'fierce',
   star: 'peace',
@@ -46,7 +112,7 @@ export class PoseController {
   private fromPose: PoseId = 'idle';
   private toPose: PoseId = 'idle';
   private transitionProgress = 1;
-  private readonly transitionDuration = 0.36;
+  private readonly transitionDuration = 0.24;
   private mix = 1;
   private kineticImpulse = 0;
   private time = 0;
@@ -88,11 +154,11 @@ export class PoseController {
     this.kineticImpulse *= Math.exp(-7.5 * dt);
 
     const meta = POSES.find((p) => p.id === this.toPose) ?? POSES[0];
-    this.currentYawBias = damp(this.currentYawBias, meta.bodyYawBias, 9, dt);
-    this.currentRollBias = damp(this.currentRollBias, meta.bodyRollBias, 9, dt);
-    this.currentPitchBias = damp(this.currentPitchBias, meta.headPitchBias, 9, dt);
+    this.currentYawBias = damp(this.currentYawBias, meta.bodyYawBias, 10, dt);
+    this.currentRollBias = damp(this.currentRollBias, meta.bodyRollBias, 10, dt);
+    this.currentPitchBias = damp(this.currentPitchBias, meta.headPitchBias, 10, dt);
     const targetMobility = this.toPose === 'fierce' ? 0.85 : 1.0;
-    this.currentBustMobility = damp(this.currentBustMobility, targetMobility, 9, dt);
+    this.currentBustMobility = damp(this.currentBustMobility, targetMobility, 10, dt);
 
     params.bodyYaw += this.currentYawBias;
     params.bodyRoll += this.currentRollBias;
@@ -100,7 +166,10 @@ export class PoseController {
 
     // Lively pose-specific rhythmic accents
     let swayX = 0;
-    if (this.toPose === 'wave') {
+    if (this.toPose === 'cheer') {
+      swayX = Math.sin(this.time * 4.5) * 0.22;
+      params.bodyRoll += Math.sin(this.time * 4.5) * 0.018;
+    } else if (this.toPose === 'wave') {
       swayX = Math.sin(this.time * 4.2) * 0.25;
       params.bodyRoll += Math.sin(this.time * 4.2) * 0.022;
     } else if (this.toPose === 'flirty') {
